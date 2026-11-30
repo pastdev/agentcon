@@ -41,6 +41,37 @@ Agent `tunnel` hosts are unioned onto root profiles.
 `agentcon config` prints that list under `agents`.
 There is no builtin host list in the binary.
 
+### Splitting policy across files
+
+Merging config files replaces lists, so a service's `rules` cannot be built up from several overlay files.
+Split a large policy with the `import` and `importItems` template functions instead.
+
+```yaml
+bouncers:
+  default:
+    default_profile: dev
+    profiles:
+      dev:
+        http:
+          - '{{ import "bouncer/services/gitlab.yaml" }}'
+          - name: github
+            hosts: [api.github.com]
+            rules:
+              - '{{ importItems "bouncer/rules/github.yaml" }}'
+              - action: deny
+                path: /**
+```
+
+`import` puts the parsed file in place of the value, here one service.
+`importItems` must be a list item, and its file must hold a list.
+Its items are spliced into the parent list in order, here ahead of the final `deny`.
+The template must be the whole quoted value.
+
+An import path is relative to the file that contains it, and it may not be absolute or use `..`.
+An imported file may import further files relative to itself.
+Keep fragments in a subdirectory such as `bouncer/`, because a config directory loads every top-level `*.yml` and `*.yaml` file as config.
+Filter paths such as `ts/filters/deny.ts` are not templates, so they still name files under `ts/` next to the overlay YAML from inside a fragment.
+
 ## Choosing `unmatched`
 
 `unmatched` decides what happens to HTTP and HTTPS traffic for a host that no `http` service claims and no `tunnel` entry lists.
