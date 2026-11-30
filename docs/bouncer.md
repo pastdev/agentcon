@@ -41,6 +41,58 @@ Agent `tunnel` hosts are unioned onto root profiles.
 `agentcon config` prints that list under `agents`.
 There is no builtin host list in the binary.
 
+### Splitting policy across files
+
+Merging config files replaces lists, so a service's `rules` cannot be built up from several overlay files.
+Split a large policy into `*.yaml.import` files beside the overlay YAML, with each one's filters under `ts/`:
+
+```
+agentcon.yaml
+gitlab.yaml.import
+github-rules.yaml.import
+ts/gitlab/guard.ts
+ts/github/guard.ts
+```
+
+Pull them in with the `import` and `importItems` template functions:
+
+```yaml
+bouncers:
+  default:
+    default_profile: dev
+    profiles:
+      dev:
+        http:
+          - '{{ import "gitlab.yaml.import" }}'
+          - name: github
+            hosts: [api.github.com]
+            rules:
+              - '{{ importItems "github-rules.yaml.import" }}'
+              - action: deny
+                path: /**
+```
+
+`import` puts the parsed file in place of the value, here one service.
+`importItems` must be a list item, and its file must hold a list.
+Its items are spliced into the parent list in order, here ahead of the final `deny`.
+The template must be the whole quoted value.
+
+A config directory loads only `*.yml` and `*.yaml` files, so `.import` files are read only when imported.
+An import path is relative to the file that contains it, and it may not be absolute or use `..`.
+Keep fragments beside the overlay YAML, not in a subdirectory.
+Only the overlay's `ts/` directory is bundled for the sidecar, and filter paths like `ts/gitlab/guard.ts` name files in that bundle, not files beside the fragment.
+From a subdirectory, a `relativeFile` filter path would point outside `ts/`, so the filter could pass offline tests and still be missing from the sidecar.
+Beside the overlay YAML, `ts/gitlab/guard.ts` names the same file whether it is written plainly or with `relativeFile`.
+
+To keep the `.yaml` extension for editors, name fragments `*.import.yaml` and exclude them from loading with a `.configloader` file in the config directory:
+
+```yaml
+exclude: ["*.import.yaml"]
+```
+
+Without that file, `*.import.yaml` fragments are also loaded as config.
+That is usually silent, because a fragment's keys merge into the top-level config.
+
 ## Choosing `unmatched`
 
 `unmatched` decides what happens to HTTP and HTTPS traffic for a host that no `http` service claims and no `tunnel` entry lists.

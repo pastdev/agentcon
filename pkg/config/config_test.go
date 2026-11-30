@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -87,5 +88,106 @@ func TestLoaderOverlayDirs(t *testing.T) {
 			args: []string{"-c", "FLAGFILE"},
 			want: func(_, flagDir string) []string { return []string{flagDir} },
 		})
+	})
+}
+
+func TestLoaderSplitBouncer(t *testing.T) {
+	type testCase struct {
+		files     map[string]string
+		wantRules map[string][]string
+		wantErr   string
+	}
+	tester := func(t *testing.T, tc testCase) {
+		t.Helper()
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+		dir := t.TempDir()
+		for name, content := range tc.files {
+			path := filepath.Join(dir, filepath.FromSlash(name))
+			err := os.MkdirAll(filepath.Dir(path), 0o700)
+			require.NoError(t, err)
+			err = os.WriteFile(path, []byte(content), 0o600)
+			require.NoError(t, err)
+		}
+
+		loader := NewLoader()
+		var cfg *Config
+		root := &cobra.Command{
+			Use:           "agentcon",
+			SilenceErrors: true,
+			SilenceUsage:  true,
+			RunE: func(_ *cobra.Command, _ []string) error {
+				var err error
+				cfg, err = loader.Config()
+				return err
+			},
+		}
+		loader.AddFlags(root)
+		root.SetArgs([]string{"-d", dir})
+		err := root.Execute()
+		if tc.wantErr != "" {
+			require.ErrorContains(t, err, tc.wantErr)
+			return
+		}
+		require.NoError(t, err)
+
+		doc, err := cfg.bouncerByName("default")
+		require.NoError(t, err)
+		got := map[string][]string{}
+		for _, svc := range doc.Profiles["dev"].HTTP {
+			rules := []string{}
+			for _, r := range svc.Rules {
+				rule := r.Action + " " + r.Path
+				for _, f := range r.Filters {
+					rule += " " + f.Path
+				}
+				rules = append(rules, rule)
+			}
+			got[svc.Name] = rules
+		}
+		assert.Equal(t, tc.wantRules, got)
+	}
+
+	// files lays out a split policy whose fragments end in ext.
+	files := func(ext string) map[string]string {
+		return map[string]string{
+			"agentcon.yaml": `
+bouncers:
+  default:
+    default_profile: dev
+    profiles:
+      dev:
+        http:
+          - '{{ import "gitlab` + ext + `" }}'
+          - name: github
+            hosts: [api.github.com]
+            rules:
+              - '{{ importItems "github-rules` + ext + `" }}'
+              - action: deny
+                path: /**
+`,
+			"gitlab" + ext: `
+name: gitlab
+hosts: [gitlab.example.com]
+rules:
+  - action: allow
+    path: /api/v4/projects
+    filters: [ts/gitlab/guard.ts]
+`,
+			"github-rules" + ext: "- {action: allow, path: /repos/a/**}\n- {action: ask, path: /repos/b/**}\n",
+			"ts/gitlab/guard.ts": "export default function () {}\n",
+		}
+	}
+	split := map[string][]string{
+		"gitlab": {"allow /api/v4/projects ts/gitlab/guard.ts"},
+		"github": {"allow /repos/a/**", "ask /repos/b/**", "deny /**"},
+	}
+
+	t.Run(".yaml.import fragments are imported, not loaded", func(t *testing.T) {
+		tester(t, testCase{files: files(".yaml.import"), wantRules: split})
+	})
+	t.Run(".import.yaml fragments excluded by .configloader are imported, not loaded", func(t *testing.T) {
+		f := files(".import.yaml")
+		f[".configloader"] = `exclude: ["*.import.yaml"]` + "\n"
+		tester(t, testCase{files: f, wantRules: split})
 	})
 }
