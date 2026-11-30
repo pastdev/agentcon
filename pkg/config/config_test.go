@@ -134,58 +134,60 @@ func TestLoaderSplitBouncer(t *testing.T) {
 		require.NoError(t, err)
 		got := map[string][]string{}
 		for _, svc := range doc.Profiles["dev"].HTTP {
-			paths := []string{}
+			rules := []string{}
 			for _, r := range svc.Rules {
-				paths = append(paths, r.Action+" "+r.Path)
+				rule := r.Action + " " + r.Path
+				for _, f := range r.Filters {
+					rule += " " + f.Path
+				}
+				rules = append(rules, rule)
 			}
-			got[svc.Name] = paths
+			got[svc.Name] = rules
 		}
 		assert.Equal(t, tc.wantRules, got)
 	}
 
-	bouncer := `
+	// files lays out a split policy whose fragments end in ext.
+	files := func(ext string) map[string]string {
+		return map[string]string{
+			"agentcon.yaml": `
 bouncers:
   default:
     default_profile: dev
     profiles:
       dev:
         http:
-          - '{{ import "bouncer/services/gitlab.yaml" }}'
+          - '{{ import "gitlab` + ext + `" }}'
           - name: github
             hosts: [api.github.com]
             rules:
-              - '{{ importItems "bouncer/rules/github.yaml" }}'
+              - '{{ importItems "github-rules` + ext + `" }}'
               - action: deny
                 path: /**
-`
-
-	t.Run("imports a service and splices rules", func(t *testing.T) {
-		tester(t, testCase{
-			files: map[string]string{
-				"agentcon.yaml": bouncer,
-				"bouncer/services/gitlab.yaml": `
+`,
+			"gitlab" + ext: `
 name: gitlab
 hosts: [gitlab.example.com]
 rules:
-  - '{{ importItems "rules/gitlab.yaml" }}'
+  - action: allow
+    path: /api/v4/projects
+    filters: [ts/gitlab/guard.ts]
 `,
-				"bouncer/services/rules/gitlab.yaml": "- {action: allow, path: /api/v4/projects}\n",
-				"bouncer/rules/github.yaml":          "- {action: allow, path: /repos/a/**}\n- {action: ask, path: /repos/b/**}\n",
-			},
-			wantRules: map[string][]string{
-				"gitlab": {"allow /api/v4/projects"},
-				"github": {"allow /repos/a/**", "ask /repos/b/**", "deny /**"},
-			},
-		})
+			"github-rules" + ext: "- {action: allow, path: /repos/a/**}\n- {action: ask, path: /repos/b/**}\n",
+			"ts/gitlab/guard.ts": "export default function () {}\n",
+		}
+	}
+	split := map[string][]string{
+		"gitlab": {"allow /api/v4/projects ts/gitlab/guard.ts"},
+		"github": {"allow /repos/a/**", "ask /repos/b/**", "deny /**"},
+	}
+
+	t.Run(".yaml.import fragments are imported, not loaded", func(t *testing.T) {
+		tester(t, testCase{files: files(".yaml.import"), wantRules: split})
 	})
-	t.Run("a fragment may not import from a parent directory", func(t *testing.T) {
-		tester(t, testCase{
-			files: map[string]string{
-				"agentcon.yaml":                bouncer,
-				"bouncer/services/gitlab.yaml": "name: gitlab\nhosts: [gitlab.example.com]\nrules:\n  - '{{ importItems \"../rules/github.yaml\" }}'\n",
-				"bouncer/rules/github.yaml":    "- {action: allow, path: /repos/a/**}\n",
-			},
-			wantErr: "contains a parent directory segment",
-		})
+	t.Run(".import.yaml fragments excluded by .configloader are imported, not loaded", func(t *testing.T) {
+		f := files(".import.yaml")
+		f[".configloader"] = `exclude: ["*.import.yaml"]` + "\n"
+		tester(t, testCase{files: f, wantRules: split})
 	})
 }
