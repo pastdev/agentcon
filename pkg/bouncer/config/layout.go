@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -115,6 +116,46 @@ func RewriteTSPaths(policy []byte, overlayDirs []string) []byte {
 	return []byte(text)
 }
 
+// RelocateFilterPaths returns a copy of c whose filter paths under an
+// overlay ts/ directory are slash-separated and relative to the layout.
+// Only the containers leading to filter lists are copied.
+func RelocateFilterPaths(c *Config, overlayDirs []string) *Config {
+	if c == nil || len(c.Profiles) == 0 {
+		return c
+	}
+	dirs := tsPrefixes(overlayDirs)
+	out := *c
+	out.Profiles = make(map[string]*Profile, len(c.Profiles))
+	for name, p := range c.Profiles {
+		if p == nil {
+			out.Profiles[name] = nil
+			continue
+		}
+		cp := *p
+		cp.Filters = relocateFilters(p.Filters, dirs)
+		if p.HTTP != nil {
+			cp.HTTP = make([]*Service, len(p.HTTP))
+			for i, s := range p.HTTP {
+				sc := *s
+				sc.Filters = relocateFilters(s.Filters, dirs)
+				sc.Rules = relocateRules(s.Rules, dirs)
+				cp.HTTP[i] = &sc
+			}
+		}
+		if p.SSH != nil {
+			cp.SSH = make([]*SSHService, len(p.SSH))
+			for i, s := range p.SSH {
+				sc := *s
+				sc.Filters = relocateFilters(s.Filters, dirs)
+				sc.Rules = relocateRules(s.Rules, dirs)
+				cp.SSH[i] = &sc
+			}
+		}
+		out.Profiles[name] = &cp
+	}
+	return &out
+}
+
 func (d dirFS) WriteFile(name string, data []byte, perm os.FileMode) error {
 	dest, err := layoutPath(d.root, name)
 	if err != nil {
@@ -194,4 +235,37 @@ func tsPrefixes(overlayDirs []string) []string {
 		return len(prefixes[i]) > len(prefixes[j])
 	})
 	return prefixes
+}
+
+func relocateRules(rules []Rule, dirs []string) []Rule {
+	if rules == nil {
+		return nil
+	}
+	out := slices.Clone(rules)
+	for i := range out {
+		out[i].Filters = relocateFilters(rules[i].Filters, dirs)
+	}
+	return out
+}
+
+func relocateFilters(fs []FilterRef, dirs []string) []FilterRef {
+	if fs == nil {
+		return nil
+	}
+	out := slices.Clone(fs)
+	for i := range out {
+		out[i].Path = relocateFilterPath(out[i].Path, dirs)
+	}
+	return out
+}
+
+func relocateFilterPath(p string, dirs []string) string {
+	for _, dir := range dirs {
+		rel, err := filepath.Rel(dir, p)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		return path.Join(TSDir, filepath.ToSlash(rel))
+	}
+	return p
 }
