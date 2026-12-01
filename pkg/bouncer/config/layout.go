@@ -260,6 +260,9 @@ func relocateFilters(fs []FilterRef, dirs []string) []FilterRef {
 }
 
 func relocateFilterPath(p string, dirs []string) string {
+	if !filepath.IsAbs(p) {
+		return filepath.ToSlash(p)
+	}
 	for _, dir := range dirs {
 		rel, err := filepath.Rel(dir, p)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
