@@ -30,14 +30,15 @@ func (c *Config) MaterializeBouncer(contextName, bouncerName string, agent Agent
 		return nil, nil
 	}
 
-	policyDoc := withAgentTunnel(doc, agent.Tunnel)
-	policy, err := yaml.Marshal(policyDoc)
-	if err != nil {
-		return nil, fmt.Errorf("encode bouncer config: %w", err)
-	}
 	overlayDirs := []string{}
 	if c != nil {
 		overlayDirs = c.OverlayDirs
+	}
+	policyDoc := withAgentTunnel(doc, agent.Tunnel)
+	policyDoc = bouncercfg.RelocateFilterPaths(policyDoc, overlayDirs)
+	policy, err := yaml.Marshal(policyDoc)
+	if err != nil {
+		return nil, fmt.Errorf("encode bouncer config: %w", err)
 	}
 	policy = bouncercfg.RewriteTSPaths(policy, overlayDirs)
 	files, err := bouncercfg.CollectTSFiles(overlayDirs)
