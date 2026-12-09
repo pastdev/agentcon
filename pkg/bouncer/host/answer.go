@@ -20,12 +20,14 @@ type PromptAnswerer interface {
 }
 
 // AnswerAtTerminal shows one pending prompt, reads the human's reply, and
-// sends it. An empty value or Ctrl-C declines.
+// sends it. An empty value or Ctrl-C declines. When c is also a
+// PendingAnswerer, the reply settles only p, never a newer prompt that
+// reused its id.
 func AnswerAtTerminal(ctx context.Context, c PromptAnswerer, in *os.File, out io.Writer, p prompt.Pending) error {
 	a, readErr := readAnswer(ctx, in, out, p)
 	declined := errors.Is(readErr, term.ErrInterrupted) || (readErr == nil && !p.Kind.IsChoice() && a.Value == "")
 	if declined {
-		err := c.DeclinePrompt(ctx, p.ID)
+		err := declinePrompt(ctx, c, p)
 		if err != nil {
 			return fmt.Errorf("decline prompt %s: %w", p.ID, err)
 		}
@@ -35,11 +37,27 @@ func AnswerAtTerminal(ctx context.Context, c PromptAnswerer, in *os.File, out io
 	if readErr != nil {
 		return readErr
 	}
-	err := c.AnswerPrompt(ctx, p.ID, a)
+	err := answerPrompt(ctx, c, p, a)
 	if err != nil {
 		return fmt.Errorf("answer prompt %s: %w", p.ID, err)
 	}
 	return nil
+}
+
+func answerPrompt(ctx context.Context, c PromptAnswerer, p prompt.Pending, a prompt.Answer) error {
+	pc, ok := c.(PendingAnswerer)
+	if ok {
+		return pc.AnswerPending(ctx, p, a) //nolint:wrapcheck // the caller wraps it with the prompt id
+	}
+	return c.AnswerPrompt(ctx, p.ID, a) //nolint:wrapcheck // the caller wraps it with the prompt id
+}
+
+func declinePrompt(ctx context.Context, c PromptAnswerer, p prompt.Pending) error {
+	pc, ok := c.(PendingAnswerer)
+	if ok {
+		return pc.DeclinePending(ctx, p) //nolint:wrapcheck // the caller wraps it with the prompt id
+	}
+	return c.DeclinePrompt(ctx, p.ID) //nolint:wrapcheck // the caller wraps it with the prompt id
 }
 
 func readAnswer(ctx context.Context, in *os.File, out io.Writer, p prompt.Pending) (prompt.Answer, error) {

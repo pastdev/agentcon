@@ -228,18 +228,45 @@ func (c *Client) Prompts(ctx context.Context) ([]prompt.Pending, error) {
 	return list, err
 }
 
-// AnswerPrompt settles a pending prompt.
+// AnswerPrompt settles the pending prompt with the id, whichever prompt it
+// is. Prefer AnswerPending.
 func (c *Client) AnswerPrompt(ctx context.Context, id string, a prompt.Answer) error {
-	return c.do(ctx, http.MethodPost, "/_bouncer/prompts/"+url.PathEscape(id), struct {
-		Allow    bool   `json:"allow"`
-		Remember bool   `json:"remember"`
-		Value    string `json:"value,omitempty"`
-	}{a.Allow, a.Remember, a.Value}, nil)
+	return c.answer(ctx, prompt.Ref{ID: id}, a)
 }
 
-// DeclinePrompt settles a pending prompt without an answer.
+// AnswerPending settles p. The daemon refuses it with ErrNotFound when p's
+// id now belongs to a newer prompt.
+func (c *Client) AnswerPending(ctx context.Context, p prompt.Pending, a prompt.Answer) error {
+	return c.answer(ctx, p.Ref(), a)
+}
+
+func (c *Client) answer(ctx context.Context, r prompt.Ref, a prompt.Answer) error {
+	return c.do(ctx, http.MethodPost, "/_bouncer/prompts/"+url.PathEscape(r.ID), struct {
+		Allow    bool      `json:"allow"`
+		Remember bool      `json:"remember"`
+		Value    string    `json:"value,omitempty"`
+		Created  time.Time `json:"created,omitzero"`
+	}{a.Allow, a.Remember, a.Value, r.Created}, nil)
+}
+
+// DeclinePrompt settles the pending prompt with the id, whichever prompt it
+// is, without an answer. Prefer DeclinePending.
 func (c *Client) DeclinePrompt(ctx context.Context, id string) error {
-	return c.do(ctx, http.MethodDelete, "/_bouncer/prompts/"+url.PathEscape(id), nil, nil)
+	return c.decline(ctx, prompt.Ref{ID: id})
+}
+
+// DeclinePending settles p without an answer. The daemon refuses it with
+// ErrNotFound when p's id now belongs to a newer prompt.
+func (c *Client) DeclinePending(ctx context.Context, p prompt.Pending) error {
+	return c.decline(ctx, p.Ref())
+}
+
+func (c *Client) decline(ctx context.Context, r prompt.Ref) error {
+	path := "/_bouncer/prompts/" + url.PathEscape(r.ID)
+	if !r.Created.IsZero() {
+		path += "?" + url.Values{"created": {r.Created.Format(time.RFC3339Nano)}}.Encode()
+	}
+	return c.do(ctx, http.MethodDelete, path, nil, nil)
 }
 
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {

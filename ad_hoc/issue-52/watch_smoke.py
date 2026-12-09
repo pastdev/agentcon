@@ -22,7 +22,7 @@ import json, os, pty, re, select, signal, socket, subprocess, sys, tempfile
 import termios, threading, time, urllib.error, urllib.request
 
 agentcon = os.path.abspath(sys.argv[1])
-work = tempfile.mkdtemp(prefix="watch-smoke-", dir=os.path.dirname(os.path.abspath(__file__)))
+work = tempfile.mkdtemp(prefix="watch-smoke-")
 state = os.path.join(work, "state")
 policy = os.path.join(work, "policy.yaml")
 log = open(os.path.join(work, "serve.log"), "ab")

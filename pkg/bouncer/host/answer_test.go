@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -83,5 +84,56 @@ func TestAnswerAtTerminal(t *testing.T) {
 	})
 	t.Run("secret needs a terminal", func(t *testing.T) {
 		tester(t, testCase{kind: prompt.KindSecret, input: "hunter2\n", wantErr: true})
+	})
+}
+
+// fakePendingAnswerer settles by identity. Its by-id methods fail the
+// test, since AnswerAtTerminal must prefer the identity ones.
+type fakePendingAnswerer struct {
+	t       *testing.T
+	settled []prompt.Ref
+}
+
+func (f *fakePendingAnswerer) AnswerPrompt(context.Context, string, prompt.Answer) error {
+	f.t.Error("answered by id alone")
+	return nil
+}
+
+func (f *fakePendingAnswerer) DeclinePrompt(context.Context, string) error {
+	f.t.Error("declined by id alone")
+	return nil
+}
+
+func (f *fakePendingAnswerer) AnswerPending(_ context.Context, p prompt.Pending, _ prompt.Answer) error {
+	f.settled = append(f.settled, p.Ref())
+	return nil
+}
+
+func (f *fakePendingAnswerer) DeclinePending(_ context.Context, p prompt.Pending) error {
+	f.settled = append(f.settled, p.Ref())
+	return nil
+}
+
+func TestAnswerAtTerminalSettlesByIdentity(t *testing.T) {
+	tester := func(t *testing.T, input string) {
+		t.Helper()
+		r, w, err := os.Pipe()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = r.Close() })
+		_, err = w.WriteString(input)
+		require.NoError(t, err)
+		_ = w.Close()
+		p := prompt.Pending{ID: "a1", Kind: prompt.KindConfirm, Created: time.Date(2026, 12, 9, 12, 0, 0, 1, time.UTC)}
+		f := &fakePendingAnswerer{t: t}
+		err = AnswerAtTerminal(context.Background(), f, r, io.Discard, p)
+		require.NoError(t, err)
+		assert.Equal(t, []prompt.Ref{p.Ref()}, f.settled)
+	}
+
+	t.Run("answer", func(t *testing.T) {
+		tester(t, "y\n")
+	})
+	t.Run("decline", func(t *testing.T) {
+		tester(t, "\x03")
 	})
 }

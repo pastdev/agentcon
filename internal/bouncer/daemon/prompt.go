@@ -78,12 +78,12 @@ type brokerSettler struct {
 	b *prompt.Broker
 }
 
-func (s brokerSettler) Answer(_ context.Context, id string, a prompt.Answer) error {
-	return s.b.Answer(id, a) //nolint:wrapcheck // the prompter reports it next to the prompt id
+func (s brokerSettler) Answer(_ context.Context, p prompt.Pending, a prompt.Answer) error {
+	return s.b.AnswerRef(p.Ref(), a) //nolint:wrapcheck // the prompter reports it next to the prompt id
 }
 
-func (s brokerSettler) Decline(_ context.Context, id string) error {
-	return s.b.Decline(id) //nolint:wrapcheck // the prompter reports it next to the prompt id
+func (s brokerSettler) Decline(_ context.Context, p prompt.Pending) error {
+	return s.b.DeclineRef(p.Ref()) //nolint:wrapcheck // the prompter reports it next to the prompt id
 }
 
 func verdict(ev prompt.Event) string {

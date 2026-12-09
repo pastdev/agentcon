@@ -27,6 +27,7 @@ func (pipeTerminal) Raw() (func(), error) { return func() {}, nil }
 type watchSettled struct {
 	conn    int
 	id      string
+	created time.Time
 	answer  prompt.Answer
 	decline bool
 }
@@ -34,10 +35,13 @@ type watchSettled struct {
 // watchServer is the daemon behind every fakePromptClient. Each Connect
 // returns a new connection numbered from 1.
 type watchServer struct {
-	mu      sync.Mutex
-	list    []prompt.Pending
-	conns   int
-	got     []watchSettled
+	mu    sync.Mutex
+	list  []prompt.Pending
+	conns int
+	got   []watchSettled
+	// stale, when set, is listed instead of list, like a poll that has not
+	// caught up with the daemon.
+	stale   []prompt.Pending
 	listErr map[int]error
 	setErr  map[int]error
 	connErr []error
@@ -81,32 +85,39 @@ func (c *fakePromptClient) Prompts(context.Context) ([]prompt.Pending, error) {
 	if err != nil {
 		return nil, err
 	}
+	if c.s.stale != nil {
+		return append([]prompt.Pending(nil), c.s.stale...), nil
+	}
 	return append([]prompt.Pending(nil), c.s.list...), nil
 }
 
+// settle records st and, like the daemon, refuses it with a 404 unless a
+// listed prompt has its id and creation time.
 func (c *fakePromptClient) settle(st watchSettled) error {
 	c.s.mu.Lock()
 	defer c.s.mu.Unlock()
 	st.conn = c.conn
 	c.s.got = append(c.s.got, st)
 	err := c.s.setErr[c.conn]
-	if err == nil {
-		for i, p := range c.s.list {
-			if p.ID == st.id {
-				c.s.list = append(c.s.list[:i], c.s.list[i+1:]...)
-				break
-			}
+	if err != nil {
+		return err
+	}
+	ref := prompt.Ref{ID: st.id, Created: st.created}
+	for i, p := range c.s.list {
+		if ref.Matches(p) {
+			c.s.list = append(c.s.list[:i], c.s.list[i+1:]...)
+			return nil
 		}
 	}
-	return err
+	return &mgmt.StatusError{Code: http.StatusNotFound, Message: "no such pending prompt"}
 }
 
-func (c *fakePromptClient) AnswerPrompt(_ context.Context, id string, a prompt.Answer) error {
-	return c.settle(watchSettled{id: id, answer: a})
+func (c *fakePromptClient) AnswerPending(_ context.Context, p prompt.Pending, a prompt.Answer) error {
+	return c.settle(watchSettled{id: p.ID, created: p.Created, answer: a})
 }
 
-func (c *fakePromptClient) DeclinePrompt(_ context.Context, id string) error {
-	return c.settle(watchSettled{id: id, decline: true})
+func (c *fakePromptClient) DeclinePending(_ context.Context, p prompt.Pending) error {
+	return c.settle(watchSettled{id: p.ID, created: p.Created, decline: true})
 }
 
 func TestWatch(t *testing.T) {
@@ -182,7 +193,7 @@ func TestWatch(t *testing.T) {
 				{wait: "watching"}, {change: func(s *watchServer) { s.setList(p1) }},
 				{wait: "approval needed [a1]"}, {keys: "y\r"}, {wait: "[a1] allowed"}, {keys: "\x03"},
 			},
-			wantSettl: []watchSettled{{conn: 1, id: "a1", answer: prompt.Answer{Allow: true}}},
+			wantSettl: []watchSettled{{conn: 1, id: "a1", created: now, answer: prompt.Answer{Allow: true}}},
 			wantOrder: []string{"bouncer: watching for prompts (Ctrl-C exits)", "[a1] allowed", "bouncer: stopped watching"},
 		})
 	})
@@ -212,7 +223,7 @@ func TestWatch(t *testing.T) {
 				{change: func(*watchServer) { time.Sleep(30 * time.Millisecond) }},
 				{keys: "n\r"}, {wait: "before it was shown"}, {keys: "\x03"},
 			},
-			wantSettl: []watchSettled{{conn: 1, id: "a1", answer: prompt.Answer{}}},
+			wantSettl: []watchSettled{{conn: 1, id: "a1", created: now, answer: prompt.Answer{}}},
 			wantOrder: []string{"[a1] denied", "[b2] expired before it was shown (bitwarden:v: code)"},
 		})
 	})
@@ -220,14 +231,14 @@ func TestWatch(t *testing.T) {
 		tester(t, testCase{
 			server:    &watchServer{list: []prompt.Pending{p1}, setErr: map[int]error{1: &mgmt.StatusError{Code: http.StatusNotFound, Message: "gone"}}},
 			steps:     []step{{wait: "[a1]"}, {keys: "y\r"}, {wait: "[a1] settled elsewhere"}, {keys: "\x03"}},
-			wantSettl: []watchSettled{{conn: 1, id: "a1", answer: prompt.Answer{Allow: true}}},
+			wantSettl: []watchSettled{{conn: 1, id: "a1", created: now, answer: prompt.Answer{Allow: true}}},
 		})
 	})
 	t.Run("a refused answer is reported without reconnecting", func(t *testing.T) {
 		tester(t, testCase{
 			server:    &watchServer{list: []prompt.Pending{p1}, setErr: map[int]error{1: &mgmt.StatusError{Code: http.StatusForbidden, Message: "prompts.cli: false"}}},
 			steps:     []step{{wait: "[a1]"}, {keys: "y\r"}, {wait: "[a1] not settled: prompts.cli: false"}, {keys: "\x03"}},
-			wantSettl: []watchSettled{{conn: 1, id: "a1", answer: prompt.Answer{Allow: true}}},
+			wantSettl: []watchSettled{{conn: 1, id: "a1", created: now, answer: prompt.Answer{Allow: true}}},
 		})
 	})
 	t.Run("a failed poll reconnects and shows the prompt again", func(t *testing.T) {
@@ -242,7 +253,7 @@ func TestWatch(t *testing.T) {
 				}},
 				{wait: "bouncer: reconnected"}, {wait: "approval needed [a1]"}, {keys: "s\r"}, {wait: "[a1] allowed"}, {keys: "\x03"},
 			},
-			wantSettl: []watchSettled{{conn: 2, id: "a1", answer: prompt.Answer{Allow: true, Remember: true}}},
+			wantSettl: []watchSettled{{conn: 2, id: "a1", created: now, answer: prompt.Answer{Allow: true, Remember: true}}},
 			wantOrder: []string{
 				"[a1] dropped", "bouncer: disconnected (list prompts: connection refused), reconnecting",
 				"bouncer: reconnected", "approval needed [a1]", "[a1] allowed",
@@ -257,10 +268,52 @@ func TestWatch(t *testing.T) {
 				{keys: "n\r"}, {wait: "[a1] denied"}, {keys: "\x03"},
 			},
 			wantSettl: []watchSettled{
-				{conn: 1, id: "a1", answer: prompt.Answer{Allow: true}},
-				{conn: 2, id: "a1", answer: prompt.Answer{}},
+				{conn: 1, id: "a1", created: now, answer: prompt.Answer{Allow: true}},
+				{conn: 2, id: "a1", created: now, answer: prompt.Answer{}},
 			},
 			wantOrder: []string{"[a1] not settled: connection reset", "bouncer: disconnected (connection reset), reconnecting", "[a1] denied"},
+		})
+	})
+	// The daemon reuses an id once its prompt settles. Here a1 is answered
+	// elsewhere and a new a1 is raised while the old one is on screen.
+	replaced := p1
+	replaced.Created = now.Add(5 * time.Second)
+	replaced.Message = "delete"
+	t.Run("a replacement with the shown id drops the typed input", func(t *testing.T) {
+		tester(t, testCase{
+			server: &watchServer{list: []prompt.Pending{p1}},
+			steps: []step{
+				{wait: "approval needed [a1]"}, {keys: "y"},
+				{change: func(s *watchServer) { s.setList(replaced) }},
+				{wait: "[a1] settled elsewhere"}, {wait: "approval needed [a1]"}, {wait: "delete"},
+				{keys: "n\r"}, {wait: "[a1] denied"}, {keys: "\x03"},
+			},
+			wantSettl: []watchSettled{{conn: 1, id: "a1", created: replaced.Created, answer: prompt.Answer{}}},
+			wantOrder: []string{"push", "> y", "[a1] settled elsewhere", "delete", "> n", "[a1] denied"},
+		})
+	})
+	t.Run("an answer that races a replacement is refused", func(t *testing.T) {
+		tester(t, testCase{
+			server: &watchServer{list: []prompt.Pending{p1}},
+			steps: []step{
+				{wait: "approval needed [a1]"},
+				// Polls keep listing the old a1 while the daemon has the new one.
+				{change: func(s *watchServer) {
+					s.mu.Lock()
+					s.stale = []prompt.Pending{p1}
+					s.list = []prompt.Pending{replaced}
+					s.mu.Unlock()
+				}},
+				{keys: "y\r"}, {wait: "[a1] settled elsewhere"},
+				{change: func(s *watchServer) {
+					s.mu.Lock()
+					s.stale = nil
+					s.mu.Unlock()
+				}},
+				{wait: "delete"}, {keys: "\x03"},
+			},
+			wantSettl: []watchSettled{{conn: 1, id: "a1", created: now, answer: prompt.Answer{Allow: true}}},
+			wantOrder: []string{"push", "[a1] settled elsewhere", "approval needed [a1]", "delete", "[a1] left pending"},
 		})
 	})
 	t.Run("a failed first connect is returned", func(t *testing.T) {

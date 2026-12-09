@@ -100,17 +100,21 @@ func (d *Daemon) Control() http.Handler {
 			http.Error(w, errPromptsCLIDisabled, http.StatusForbidden)
 			return
 		}
+		// Created, when set, must match the prompt's creation time, so an
+		// answer never settles a newer prompt that reused the id.
 		var body struct {
-			Allow    bool   `json:"allow"`
-			Remember bool   `json:"remember"`
-			Value    string `json:"value"`
+			Allow    bool      `json:"allow"`
+			Remember bool      `json:"remember"`
+			Value    string    `json:"value"`
+			Created  time.Time `json:"created"`
 		}
 		err := json.NewDecoder(r.Body).Decode(&body)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		err = d.Prompts.Answer(r.PathValue("id"), prompt.Answer{Allow: body.Allow, Remember: body.Remember, Value: body.Value})
+		ref := prompt.Ref{ID: r.PathValue("id"), Created: body.Created}
+		err = d.Prompts.AnswerRef(ref, prompt.Answer{Allow: body.Allow, Remember: body.Remember, Value: body.Value})
 		writePromptResult(w, err)
 	})
 	mux.HandleFunc("DELETE /_bouncer/prompts/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -118,7 +122,17 @@ func (d *Daemon) Control() http.Handler {
 			http.Error(w, errPromptsCLIDisabled, http.StatusForbidden)
 			return
 		}
-		writePromptResult(w, d.Prompts.Decline(r.PathValue("id")))
+		ref := prompt.Ref{ID: r.PathValue("id")}
+		v := r.URL.Query().Get("created")
+		if v != "" {
+			created, err := time.Parse(time.RFC3339Nano, v)
+			if err != nil {
+				http.Error(w, "created: "+err.Error(), http.StatusBadRequest)
+				return
+			}
+			ref.Created = created
+		}
+		writePromptResult(w, d.Prompts.DeclineRef(ref))
 	})
 	mux.HandleFunc("GET /_bouncer/ca", func(w http.ResponseWriter, _ *http.Request) {
 		bundle, err := d.CA.BundlePEM()

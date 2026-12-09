@@ -54,11 +54,12 @@ type Event struct {
 	Done chan struct{}
 }
 
-// Settler answers or declines the showing prompt. An error that wraps
+// Settler answers or declines the showing prompt. It must settle only
+// that prompt, never a newer one that reused its id. An error that wraps
 // prompt.ErrNotFound means the prompt was already settled or expired.
 type Settler interface {
-	Answer(ctx context.Context, id string, a prompt.Answer) error
-	Decline(ctx context.Context, id string) error
+	Answer(ctx context.Context, p prompt.Pending, a prompt.Answer) error
+	Decline(ctx context.Context, p prompt.Pending) error
 }
 
 // Options configure Run.
@@ -95,7 +96,7 @@ func Run(ctx context.Context, in Terminal, out io.Writer, events <-chan Event, s
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	r := &runner{in: in, out: crlfWriter{out}, s: s, o: o, queued: map[string]bool{}, restore: func() {}}
+	r := &runner{in: in, out: crlfWriter{out}, s: s, o: o, queued: map[string]prompt.Pending{}, restore: func() {}}
 	if o.RawSession {
 		restore, err := in.Raw()
 		if err != nil {
@@ -135,12 +136,15 @@ func Run(ctx context.Context, in Terminal, out io.Writer, events <-chan Event, s
 }
 
 type runner struct {
-	in      Terminal
-	out     io.Writer
-	s       Settler
-	o       Options
-	queue   []prompt.Pending
-	queued  map[string]bool
+	in    Terminal
+	out   io.Writer
+	s     Settler
+	o     Options
+	queue []prompt.Pending
+	// queued maps each id to the prompt queued or showing with it. A
+	// prompt is identified by its id and creation time, since an id may
+	// be reused once its prompt settles.
+	queued  map[string]prompt.Pending
 	showing *prompt.Pending
 	editor  *term.Editor
 	held    []string
@@ -177,33 +181,24 @@ func (r *runner) notice(line string) {
 func (r *runner) event(ev Event) {
 	switch ev.Type {
 	case EventPending:
-		if r.queued[ev.Pending.ID] {
+		p := ev.Pending
+		old, ok := r.queued[p.ID]
+		if ok && old.Ref().Matches(p) {
 			return
 		}
-		r.queued[ev.Pending.ID] = true
-		r.queue = append(r.queue, ev.Pending)
+		if ok {
+			// The id was reused, so the old prompt is gone.
+			r.remove(old, "replaced")
+		}
+		r.queued[p.ID] = p
+		r.queue = append(r.queue, p)
 		if r.showing == nil {
 			r.showNext()
 		}
 	case EventSettled:
-		id := ev.Pending.ID
-		if r.showing != nil && r.showing.ID == id {
-			delete(r.queued, id)
-			r.printf("\n  [%s] %s\n", id, ev.Verdict)
+		r.remove(ev.Pending, ev.Verdict)
+		if r.showing == nil {
 			r.showNext()
-			return
-		}
-		for i, q := range r.queue {
-			if q.ID != id {
-				continue
-			}
-			r.queue = append(r.queue[:i], r.queue[i+1:]...)
-			delete(r.queued, id)
-			if r.o.ReportUnshown {
-				d := approval.Display
-				r.notice(fmt.Sprintf("  [%s] %s before it was shown (%s: %s)", id, ev.Verdict, d(q.Source, 60), d(q.Message, 80)))
-			}
-			return
 		}
 	case EventReset:
 		if r.showing != nil {
@@ -212,11 +207,36 @@ func (r *runner) event(ev Event) {
 		}
 		r.cooked()
 		r.queue = nil
-		r.queued = map[string]bool{}
+		r.queued = map[string]prompt.Pending{}
 		r.flushHeld()
 		r.printf("%s\n", ev.Message)
 	case EventNotice:
 		r.notice(ev.Message)
+	}
+}
+
+// remove drops p, if it is showing or queued, and reports verdict. Its
+// typed input is dropped too. The caller shows the next prompt.
+func (r *runner) remove(p prompt.Pending, verdict string) {
+	ref := p.Ref()
+	if r.showing != nil && ref.Matches(*r.showing) {
+		delete(r.queued, p.ID)
+		r.cooked()
+		r.printf("\n  [%s] %s\n", p.ID, verdict)
+		r.showing = nil
+		return
+	}
+	for i, q := range r.queue {
+		if !ref.Matches(q) {
+			continue
+		}
+		r.queue = append(r.queue[:i], r.queue[i+1:]...)
+		delete(r.queued, p.ID)
+		if r.o.ReportUnshown {
+			d := approval.Display
+			r.notice(fmt.Sprintf("  [%s] %s before it was shown (%s: %s)", p.ID, verdict, d(q.Source, 60), d(q.Message, 80)))
+		}
+		return
 	}
 }
 
@@ -253,7 +273,7 @@ func (r *runner) submit(ctx context.Context, p prompt.Pending, line string) {
 		if a.Allow {
 			verdict = "allowed"
 		}
-		r.finish(p, r.s.Answer(ctx, p.ID, a), verdict)
+		r.finish(p, r.s.Answer(ctx, p, a), verdict)
 	case prompt.KindText, prompt.KindSecret:
 		// A secret is used exactly as typed, spaces included.
 		if p.Kind == prompt.KindText {
@@ -263,12 +283,12 @@ func (r *runner) submit(ctx context.Context, p prompt.Pending, line string) {
 			r.decline(ctx, p)
 			return
 		}
-		r.finish(p, r.s.Answer(ctx, p.ID, prompt.Answer{Value: line}), prompt.OutcomeAnswered)
+		r.finish(p, r.s.Answer(ctx, p, prompt.Answer{Value: line}), prompt.OutcomeAnswered)
 	}
 }
 
 func (r *runner) decline(ctx context.Context, p prompt.Pending) {
-	r.finish(p, r.s.Decline(ctx, p.ID), prompt.OutcomeDeclined)
+	r.finish(p, r.s.Decline(ctx, p), prompt.OutcomeDeclined)
 }
 
 // finish reports how settling the showing prompt went and moves on.

@@ -896,6 +896,9 @@ A `claim` prompt also lists `claim` (`{"type","value"}`) and `session_claims`, t
 Answer it with `{"allow":true,"remember":true}` to add the claim, `{"allow":true}` to allow once, or `{"allow":false}` to deny.
 A claim denial is never remembered, so `{"allow":false,"remember":true}` is refused.
 `DELETE /_bouncer/prompts/PROMPT_ID` declines.
+An id may be reused once its prompt settles.
+To settle only the prompt you listed, send its `created` time as listed, in the answer body or as `?created=` on the `DELETE`.
+A prompt that no longer matches is a 404.
 A password retry and a verification code each arrive as a new prompt.
 The message names the method, `authenticator app` for TOTP or `new device email` for the code Bitwarden emails on an unknown device.
 Read a code when its prompt appears, not before.
@@ -980,6 +983,7 @@ In order:
 `host.Watch` backs `agentcon bouncer prompts --watch` for a separate terminal.
 Its `Connect` callback runs at start and after each disconnect, so a host can find a sidecar that restarted with a new address or token.
 `*mgmt.Client` satisfies the `host.PromptClient` it returns.
+Its `AnswerPending` and `DeclinePending` send the prompt's `created` time, so an answer never settles a newer prompt that reused the id.
 
 `AgentLayout` paths are Linux paths in the agent container.
 `Normalize` fills empty fields from `DefaultAgentLayout` and rejects relative, unclean, overlapping, or hard-to-quote paths.

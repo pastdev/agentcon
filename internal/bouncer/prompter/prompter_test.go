@@ -61,6 +61,7 @@ func (l *lockedBuffer) String() string {
 
 type settled struct {
 	id      string
+	created time.Time
 	answer  prompt.Answer
 	decline bool
 }
@@ -79,12 +80,12 @@ func (f *fakeSettler) record(s settled) error {
 	return f.errs[s.id]
 }
 
-func (f *fakeSettler) Answer(_ context.Context, id string, a prompt.Answer) error {
-	return f.record(settled{id: id, answer: a})
+func (f *fakeSettler) Answer(_ context.Context, p prompt.Pending, a prompt.Answer) error {
+	return f.record(settled{id: p.ID, created: p.Created, answer: a})
 }
 
-func (f *fakeSettler) Decline(_ context.Context, id string) error {
-	return f.record(settled{id: id, decline: true})
+func (f *fakeSettler) Decline(_ context.Context, p prompt.Pending) error {
+	return f.record(settled{id: p.ID, created: p.Created, decline: true})
 }
 
 func (f *fakeSettler) settled() []settled {
@@ -292,6 +293,40 @@ func TestRun(t *testing.T) {
 		default:
 			t.Fatal("reset was not acknowledged")
 		}
+	})
+	t.Run("a replacement with the shown id drops the typed input", func(t *testing.T) {
+		old := a
+		old.Created = now
+		replacement := a
+		replacement.Created = now.Add(time.Second)
+		replacement.Message = "replacement"
+		tester(t, testCase{
+			steps: []step{
+				send(Event{Type: EventPending, Pending: old}), wait("[a1]"), typed("y"), wait("> y"),
+				send(Event{Type: EventPending, Pending: replacement}), wait("[a1] replaced"), wait("replacement"),
+				// The old prompt's settled event no longer matches anything.
+				send(Event{Type: EventSettled, Pending: old, Verdict: "answered"}),
+				typed("n\r"), wait("[a1] denied"),
+			},
+			wantSettl: []settled{{id: "a1", created: replacement.Created, answer: prompt.Answer{}}},
+			wantOrder: []string{"> y", "[a1] replaced", "replacement", "> n", "[a1] denied"},
+			hideOut:   []string{"[a1] answered"},
+		})
+	})
+	t.Run("a replacement of a queued prompt is reported", func(t *testing.T) {
+		old := b
+		old.Created = now
+		replacement := b
+		replacement.Created = now.Add(time.Second)
+		tester(t, testCase{
+			opts: Options{ReportUnshown: true},
+			steps: []step{
+				send(Event{Type: EventPending, Pending: a}), send(Event{Type: EventPending, Pending: old}), wait("[a1]"),
+				send(Event{Type: EventPending, Pending: replacement}), typed("y\r"), wait("input needed [b2]"),
+			},
+			wantSettl: []settled{{id: "a1", answer: prompt.Answer{Allow: true}}},
+			wantOrder: []string{"[a1] allowed", "[b2] replaced before it was shown", "input needed [b2]"},
+		})
 	})
 	t.Run("ctrl-c declines by default", func(t *testing.T) {
 		tester(t, testCase{

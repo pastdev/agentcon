@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -286,10 +287,14 @@ profiles:
 
 func TestPromptsAPI(t *testing.T) {
 	type testCase struct {
-		config     string
-		method     string
-		body       string
-		unknownID  bool
+		config    string
+		method    string
+		body      string
+		unknownID bool
+		// created replaces CREATED in body and sets ?created= on a
+		// DELETE: "match" is the prompt's creation time, "stale" is a
+		// nanosecond earlier, and anything else is sent as is.
+		created    string
 		wantStatus int
 		wantErr    error
 		wantAnswer prompt.Answer
@@ -313,7 +318,26 @@ func TestPromptsAPI(t *testing.T) {
 		if tc.unknownID {
 			id = "nope"
 		}
-		req, err := http.NewRequest(tc.method, srv.URL+"/_bouncer/prompts/"+id, strings.NewReader(tc.body))
+		target := srv.URL + "/_bouncer/prompts/" + id
+		reqBody := tc.body
+		if tc.created != "" {
+			created := tc.created
+			switch tc.created {
+			case "match", "stale":
+				list := d.Prompts.List()
+				require.Len(t, list, 1)
+				at := list[0].Created
+				if tc.created == "stale" {
+					at = at.Add(-time.Nanosecond)
+				}
+				created = at.Format(time.RFC3339Nano)
+			}
+			reqBody = strings.ReplaceAll(reqBody, "CREATED", created)
+			if tc.method == http.MethodDelete {
+				target += "?" + url.Values{"created": {created}}.Encode()
+			}
+		}
+		req, err := http.NewRequest(tc.method, target, strings.NewReader(reqBody))
 		require.NoError(t, err)
 		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
 		resp, err := http.DefaultClient.Do(req)
@@ -345,6 +369,23 @@ func TestPromptsAPI(t *testing.T) {
 	})
 	t.Run("unknown id", func(t *testing.T) {
 		tester(t, testCase{method: http.MethodPost, body: `{"value":"x"}`, unknownID: true, wantStatus: http.StatusNotFound})
+	})
+	t.Run("answers when created matches", func(t *testing.T) {
+		tester(t, testCase{method: http.MethodPost, body: `{"value":"hunter2","created":"CREATED"}`, created: "match",
+			wantStatus: http.StatusNoContent, wantAnswer: prompt.Answer{Value: "hunter2"}})
+	})
+	t.Run("refuses an answer for another prompt with the id", func(t *testing.T) {
+		tester(t, testCase{method: http.MethodPost, body: `{"value":"hunter2","created":"CREATED"}`, created: "stale",
+			wantStatus: http.StatusNotFound})
+	})
+	t.Run("declines when created matches", func(t *testing.T) {
+		tester(t, testCase{method: http.MethodDelete, created: "match", wantStatus: http.StatusNoContent, wantErr: prompt.ErrDeclined})
+	})
+	t.Run("refuses a decline for another prompt with the id", func(t *testing.T) {
+		tester(t, testCase{method: http.MethodDelete, created: "stale", wantStatus: http.StatusNotFound})
+	})
+	t.Run("rejects a malformed created", func(t *testing.T) {
+		tester(t, testCase{method: http.MethodDelete, created: "yesterday", wantStatus: http.StatusBadRequest})
 	})
 	t.Run("answering disabled", func(t *testing.T) {
 		tester(t, testCase{config: "prompts: {cli: false}\n", method: http.MethodPost, body: `{"value":"x"}`, wantStatus: http.StatusForbidden})

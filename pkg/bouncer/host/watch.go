@@ -37,11 +37,19 @@ var ErrNotTerminal = errors.New("needs an interactive terminal")
 // has since dropped.
 var errDiscarded = errors.New("disconnected, answer discarded")
 
+// PendingAnswerer settles a prompt by its identity, its id and creation
+// time, so an answer never settles a newer prompt that reused the id.
+// *mgmt.Client implements it.
+type PendingAnswerer interface {
+	AnswerPending(ctx context.Context, p prompt.Pending, a prompt.Answer) error
+	DeclinePending(ctx context.Context, p prompt.Pending) error
+}
+
 // PromptClient is the part of the management API that Watch uses.
 // *mgmt.Client implements it.
 type PromptClient interface {
 	Prompts(ctx context.Context) ([]prompt.Pending, error)
-	PromptAnswerer
+	PendingAnswerer
 }
 
 // WatchOptions configure Watch.
@@ -257,31 +265,32 @@ func (w *watcher) reconnect(ctx context.Context, cause error) {
 	}
 }
 
-func (w *watcher) Answer(ctx context.Context, id string, a prompt.Answer) error {
-	return w.settle(ctx, id, func(ctx context.Context, c PromptClient) error {
-		return c.AnswerPrompt(ctx, id, a)
+func (w *watcher) Answer(ctx context.Context, p prompt.Pending, a prompt.Answer) error {
+	return w.settle(ctx, p, func(ctx context.Context, c PromptClient) error {
+		return c.AnswerPending(ctx, p, a)
 	})
 }
 
-func (w *watcher) Decline(ctx context.Context, id string) error {
-	return w.settle(ctx, id, func(ctx context.Context, c PromptClient) error {
-		return c.DeclinePrompt(ctx, id)
+func (w *watcher) Decline(ctx context.Context, p prompt.Pending) error {
+	return w.settle(ctx, p, func(ctx context.Context, c PromptClient) error {
+		return c.DeclinePending(ctx, p)
 	})
 }
 
-// settle sends an answer on the current connection. A prompt this
-// connection no longer lists is reported as not found, and an answer that
-// never reached the daemon starts a reconnect.
-func (w *watcher) settle(ctx context.Context, id string, f func(context.Context, PromptClient) error) error {
+// settle sends an answer for p on the current connection. A prompt this
+// connection no longer lists, or now lists as a newer prompt with the same
+// id, is reported as not found. The daemon checks p's identity again when
+// it settles. An answer that never reached the daemon starts a reconnect.
+func (w *watcher) settle(ctx context.Context, p prompt.Pending, f func(context.Context, PromptClient) error) error {
 	w.mu.Lock()
 	c := w.client
-	_, listed := w.known[id]
+	listed, ok := w.known[p.ID]
 	w.mu.Unlock()
 	if c == nil {
 		return errDiscarded
 	}
-	if !listed {
-		return fmt.Errorf("prompt %s: %w", id, prompt.ErrNotFound)
+	if !ok || !p.Ref().Matches(listed) {
+		return fmt.Errorf("prompt %s: %w", p.ID, prompt.ErrNotFound)
 	}
 	callCtx, cancel := context.WithTimeout(ctx, watchCallTimeout)
 	defer cancel()

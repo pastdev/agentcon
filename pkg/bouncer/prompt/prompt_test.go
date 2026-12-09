@@ -204,6 +204,65 @@ func TestSettle(t *testing.T) {
 	})
 }
 
+func TestSettleRef(t *testing.T) {
+	type testCase struct {
+		// stale makes the ref's creation time differ from the prompt's.
+		stale   bool
+		zero    bool
+		decline bool
+		wantErr error
+	}
+	tester := func(t *testing.T, tc testCase) {
+		t.Helper()
+		b := NewBroker(time.Minute)
+		tk := b.Raise(Question{Kind: KindConfirm})
+		list := b.List()
+		require.Len(t, list, 1)
+		ref := list[0].Ref()
+		require.True(t, ref.Matches(list[0]))
+		switch {
+		case tc.stale:
+			ref.Created = ref.Created.Add(-time.Nanosecond)
+			assert.False(t, ref.Matches(list[0]))
+		case tc.zero:
+			ref.Created = time.Time{}
+		}
+		var err error
+		if tc.decline {
+			err = b.DeclineRef(ref)
+		} else {
+			err = b.AnswerRef(ref, Answer{Allow: true})
+		}
+		require.ErrorIs(t, err, tc.wantErr)
+		if tc.wantErr != nil {
+			assert.Len(t, b.List(), 1, "a stale ref settled the prompt")
+			return
+		}
+		_, err = tk.Wait(context.Background())
+		if tc.decline {
+			require.ErrorIs(t, err, ErrDeclined)
+		} else {
+			require.NoError(t, err)
+		}
+	}
+
+	t.Run("answer with a matching ref", func(t *testing.T) {
+		tester(t, testCase{})
+	})
+	t.Run("answer with a zero creation time matches the id", func(t *testing.T) {
+		tester(t, testCase{zero: true})
+	})
+	t.Run("answer with a stale ref is refused", func(t *testing.T) {
+		tester(t, testCase{stale: true, wantErr: ErrNotFound})
+	})
+	t.Run("decline with a matching ref", func(t *testing.T) {
+		tester(t, testCase{decline: true})
+	})
+	t.Run("decline with a stale ref is refused", func(t *testing.T) {
+		tester(t, testCase{stale: true, decline: true, wantErr: ErrNotFound})
+	})
+}
+
 func TestEvents(t *testing.T) {
 	b := NewBroker(time.Minute)
 	notified := make(chan Pending, 1)
