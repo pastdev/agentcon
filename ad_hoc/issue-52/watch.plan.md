@@ -74,19 +74,29 @@ bouncer: stopped watching
   A settle that returns not found is reported the same way.
 - A queued prompt that vanishes before it is shown is reported too, for example `[p2xq] expired before it was shown (filter:github: push to pastdev/agentcon)`.
 - Lines raised while a prompt shows are held until that prompt is settled, so they never split the input line.
-- IDs this watcher settled are kept until a poll no longer lists them.
-  A poll that raced the answer then does not show the prompt again.
+- A poll that raced an answer never shows the prompt again, because the watcher queues only prompts its last poll did not list.
+  A prompt is matched by id and creation time, so a reused id counts as a new prompt.
+- On a disconnect, the watcher waits for the prompter to drop the showing prompt before it reconnects.
+  An answer typed for the old connection is then refused with `disconnected, answer discarded` and never reaches the new one.
+- A refused answer, such as `prompts.cli: false`, is reported as `[id] not settled: <reason>` without a reconnect.
 - Prompt headers show session, profile, source, message, request detail, origin, and claim lines.
   They add `expires in 42s` at show time.
-- `mgmt.Client` returns errors that wrap a new `mgmt.ErrNotFound` on HTTP 404, so callers can use `errors.Is`.
+  The daemon prompter shares the renderer, so its headers gain the expiry too.
+- A key typed while a prompt is being settled is dropped, so it never answers the next prompt.
+  Ctrl-C and Ctrl-D still count.
+- `mgmt.Client` returns a `*mgmt.StatusError` for a refused request, and it matches a new `mgmt.ErrNotFound` on HTTP 404 through `errors.Is`.
+  Its text is still the daemon's message.
 
 ### Docs
 
 - `docs/bouncer.md#prompts` lists `--watch` among the ways to answer and describes its Ctrl-C behavior.
+- `docs/bouncer.md#embedding` lists `host.Watch` and its `Connect` callback.
 
 ## Tests
 
 - Prompter core: a fake terminal and an event channel cover ordering, a showing prompt settled elsewhere, held lines, reset, Ctrl-C under each raw mode, and secret echo.
 - Daemon adapter: the existing daemon prompter tests keep passing.
 - Watch: a fake `PromptClient` covers vanish labels, the settle race, not found on settle, disconnect then reconnect, and a failed first connect.
-- Smoke: a handoff runs a sidecar, raises a prompt, and answers it with `--watch` on the host.
+- Smoke: `watch_smoke.py` runs a real `bouncer serve` on loopback and drives `--watch` on a pty.
+  It needs no credentials, so it runs in the agent container rather than as a handoff.
+  It covers an answer, a prompt denied elsewhere while queued, a sidecar restart on a new port, and Ctrl-C.

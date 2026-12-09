@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,24 @@ import (
 
 // DefaultTimeout bounds each call when New is given no WithTimeout.
 const DefaultTimeout = 5 * time.Second
+
+// ErrNotFound matches a StatusError for HTTP 404, such as a prompt that
+// was already settled or expired.
+var ErrNotFound = errors.New("not found")
+
+// StatusError is a response the daemon refused. Its text is the daemon's
+// message.
+type StatusError struct {
+	Code    int
+	Message string
+}
+
+func (e *StatusError) Error() string { return e.Message }
+
+// Is reports whether target is ErrNotFound and the status is 404.
+func (e *StatusError) Is(target error) bool {
+	return target == ErrNotFound && e.Code == http.StatusNotFound
+}
 
 // Client talks to /_bouncer/ on a running daemon.
 type Client struct {
@@ -247,7 +266,7 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("%s", strings.TrimSpace(string(msg)))
+		return &StatusError{Code: resp.StatusCode, Message: strings.TrimSpace(string(msg))}
 	}
 	if out != nil {
 		err = json.NewDecoder(resp.Body).Decode(out)

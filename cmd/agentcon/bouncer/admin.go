@@ -1,8 +1,11 @@
 package bouncer
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -13,11 +16,15 @@ import (
 )
 
 func promptsCmd() *cobra.Command {
-	return &cobra.Command{
+	var watch bool
+	cmd := &cobra.Command{
 		Use:   "prompts",
 		Short: "List pending prompts",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if watch {
+				return watchPrompts(cmd.Context())
+			}
 			c, err := dial()
 			if err != nil {
 				return err
@@ -51,6 +58,26 @@ func promptsCmd() *cobra.Command {
 			return w.Flush()
 		},
 	}
+	cmd.Flags().BoolVarP(&watch, "watch", "w", false, "answer prompts at this terminal as they arrive (Ctrl-C stops and leaves the shown prompt pending)")
+	return cmd
+}
+
+func watchPrompts(ctx context.Context) error {
+	// Ctrl-C is a keystroke in raw mode. These signals end the watch
+	// cleanly, so the terminal is restored.
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	err := host.Watch(ctx, host.WatchOptions{
+		In:  os.Stdin,
+		Out: os.Stderr,
+		Connect: func(context.Context) (host.PromptClient, error) {
+			return dial()
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("prompts --watch: %w", err)
+	}
+	return nil
 }
 
 func answerCmd() *cobra.Command {

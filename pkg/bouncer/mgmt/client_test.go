@@ -74,7 +74,24 @@ func TestClient(t *testing.T) {
 			check: func(t *testing.T, c *Client) {
 				t.Helper()
 				err := c.EndSession(t.Context(), "missing")
-				require.ErrorContains(t, err, "no such session")
+				require.EqualError(t, err, "no such session")
+				require.ErrorIs(t, err, ErrNotFound)
+				var se *StatusError
+				require.ErrorAs(t, err, &se)
+				assert.Equal(t, http.StatusNotFound, se.Code)
+			},
+		})
+	})
+	t.Run("other statuses are not ErrNotFound", func(t *testing.T) {
+		tester(t, testCase{
+			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "prompts.cli: false", http.StatusForbidden)
+			}),
+			check: func(t *testing.T, c *Client) {
+				t.Helper()
+				err := c.DeclinePrompt(t.Context(), "abc")
+				require.EqualError(t, err, "prompts.cli: false")
+				assert.NotErrorIs(t, err, ErrNotFound)
 			},
 		})
 	})
