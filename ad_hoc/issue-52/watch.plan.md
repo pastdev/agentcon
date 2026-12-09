@@ -1,0 +1,92 @@
+# Interactive watch mode for Bouncer prompts
+
+Issue: https://github.com/pastdev/agentcon/issues/52 (Add an interactive watch mode for Bouncer prompts)
+
+## Goal
+
+`agentcon bouncer prompts --watch` answers pending prompts at one terminal as they arrive.
+Short-lived prompts are no longer lost to a list, copy, and answer round trip.
+Downstream hosts share the same watcher through `pkg/bouncer/host`.
+
+## Decisions
+
+### Shared host API
+
+- `host.Watch(ctx, host.WatchOptions{In, Out, Connect, Interval})` is the shared API.
+- `host.PromptClient` is `Prompts` plus the existing `PromptAnswerer`.
+- `Connect` is called at start and after each disconnect, so a host can rediscover a sidecar that restarted with a new address or token.
+  `Connect` must not write to the terminal.
+- A failed first `Connect` returns its error.
+- `AnswerAtTerminal` and `WaitReady` keep their current behavior.
+
+### Disconnects
+
+- A `Prompts` error, or a settle error other than not found, is a disconnect.
+- On a disconnect, Watch prints a warning and clears the queue and any partial input.
+  It retries `Connect` with backoff from 1s to 30s.
+- On success it prints `bouncer: reconnected`.
+  Prompts still pending are shown again from the start.
+
+### Shared prompter core
+
+- A new `internal/bouncer/prompter` package holds the loop shared with the daemon.
+  It owns the queue in arrival order, the key reader, the line editor, rendering, choice parsing, and verdicts.
+- It reads `pending`, `settled`, and `reset` events from a channel and settles through a `Settler`.
+- The daemon's `RunTerminalPrompter` becomes an adapter over broker events, and its behavior does not change.
+  The daemon keeps raw mode per prompt, because its log lines would staircase in raw mode.
+  It keeps Ctrl-C as decline, because its only other way out is stopping the server.
+- Output in raw mode goes through a writer that turns `\n` into `\r\n`.
+  That replaces the daemon's hand conversion of claim lines.
+
+### Terminal and exit
+
+- Watch keeps the terminal raw for the whole session and restores it on every exit.
+  Ctrl-C is then always a keystroke, and typeahead never answers the next prompt.
+- Keys typed while no prompt shows are discarded.
+- Ctrl-C and Ctrl-D exit at any time without settling anything, and exit 0.
+  A showing prompt is reported as `[id] left pending`.
+  This supersedes the issue's "Ctrl-C attempts to decline the displayed prompt".
+  Declining is an action, since it refuses a confirm or fails a credential source at once.
+  An explicit refusal is `n` or `d` on a confirm or claim, or an empty text or secret answer.
+- `--watch` with a non-terminal stdin fails with `--watch needs an interactive terminal`.
+- The command uses `signal.NotifyContext` for SIGTERM and SIGHUP, so the terminal is restored.
+- Output stays line based.
+  A full-screen layout was considered and rejected to keep code small.
+
+Example session:
+
+```
+$ agentcon bouncer prompts --watch
+bouncer: watching for prompts (Ctrl-C exits)
+
+=== approval needed [k3f9] session=dev profile=default source=filter:github expires in 42s
+  push to pastdev/agentcon
+  request: POST https://api.github.com/repos/...
+  y=allow s=allow session n=deny d=deny session > ^C
+  [k3f9] left pending
+bouncer: stopped watching
+```
+
+### Polling and reporting
+
+- Watch polls every second, with no flag to change it.
+- A prompt that vanishes is `expired` when `now >= Expires`, otherwise `settled elsewhere`.
+  A settle that returns not found is reported the same way.
+- A queued prompt that vanishes before it is shown is reported too, for example `[p2xq] expired before it was shown (filter:github: push to pastdev/agentcon)`.
+- Lines raised while a prompt shows are held until that prompt is settled, so they never split the input line.
+- IDs this watcher settled are kept until a poll no longer lists them.
+  A poll that raced the answer then does not show the prompt again.
+- Prompt headers show session, profile, source, message, request detail, origin, and claim lines.
+  They add `expires in 42s` at show time.
+- `mgmt.Client` returns errors that wrap a new `mgmt.ErrNotFound` on HTTP 404, so callers can use `errors.Is`.
+
+### Docs
+
+- `docs/bouncer.md#prompts` lists `--watch` among the ways to answer and describes its Ctrl-C behavior.
+
+## Tests
+
+- Prompter core: a fake terminal and an event channel cover ordering, a showing prompt settled elsewhere, held lines, reset, Ctrl-C under each raw mode, and secret echo.
+- Daemon adapter: the existing daemon prompter tests keep passing.
+- Watch: a fake `PromptClient` covers vanish labels, the settle race, not found on settle, disconnect then reconnect, and a failed first connect.
+- Smoke: a handoff runs a sidecar, raises a prompt, and answers it with `--watch` on the host.
