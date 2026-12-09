@@ -105,8 +105,11 @@ func Run(ctx context.Context, in Terminal, out io.Writer, events <-chan Event, s
 		defer restore()
 	}
 	defer r.cooked()
-	keys := readKeys(ctx, in)
+	r.keys = readKeys(ctx, in)
 	for {
+		if r.exit {
+			return nil
+		}
 		select {
 		case <-ctx.Done():
 			r.leave()
@@ -120,15 +123,12 @@ func Run(ctx context.Context, in Terminal, out io.Writer, events <-chan Event, s
 			if ev.Done != nil {
 				close(ev.Done)
 			}
-		case b, ok := <-keys:
+		case b, ok := <-r.keys:
 			if !ok {
 				r.leave()
 				return nil
 			}
 			if r.key(ctx, b) {
-				return nil
-			}
-			if r.showing == nil && r.drain(keys) {
 				return nil
 			}
 		}
@@ -149,6 +149,10 @@ type runner struct {
 	editor  *term.Editor
 	held    []string
 	restore func()
+	keys    <-chan byte
+	// exit ends Run at the next turn of its loop, for an interrupt or
+	// closed input seen while discarding typeahead.
+	exit bool
 }
 
 func (r *runner) printf(format string, args ...any) {
@@ -312,11 +316,19 @@ func (r *runner) flushHeld() {
 	r.held = nil
 }
 
-// showNext shows the next queued prompt, if any.
+// showNext shows the next queued prompt, if any. It first discards keys
+// typed for an earlier prompt, so they never answer this one.
 func (r *runner) showNext() {
 	r.cooked()
 	r.showing = nil
 	r.flushHeld()
+	if len(r.queue) == 0 {
+		return
+	}
+	r.discardTypeahead()
+	if r.exit {
+		return
+	}
 	for len(r.queue) > 0 {
 		p := r.queue[0]
 		r.queue = r.queue[1:]
@@ -399,21 +411,39 @@ func readKeys(ctx context.Context, in io.Reader) <-chan byte {
 	return keys
 }
 
-// drain drops keystrokes already waiting, so a key typed while a prompt
-// was being settled never answers the next one. Ctrl-C and Ctrl-D still
-// count, and drain reports whether Run should end for one.
-func (r *runner) drain(keys <-chan byte) bool {
+const (
+	// typeaheadQuiet is how long no key must arrive before typeahead is
+	// considered discarded. A paste or buffered burst arrives well within
+	// it.
+	typeaheadQuiet = 50 * time.Millisecond
+	// typeaheadMax bounds discarding, so a held key cannot stall a prompt.
+	typeaheadMax = 500 * time.Millisecond
+)
+
+// discardTypeahead drops keys until none arrive for typeaheadQuiet, or
+// for at most typeaheadMax. With RawSession and ExitOnInterrupt, Ctrl-C
+// and Ctrl-D still count and set exit, as does closed input.
+func (r *runner) discardTypeahead() {
+	limit := time.NewTimer(typeaheadMax)
+	defer limit.Stop()
 	for {
+		quiet := time.NewTimer(typeaheadQuiet)
 		select {
-		case b, ok := <-keys:
+		case b, ok := <-r.keys:
+			quiet.Stop()
 			if !ok {
-				return false
+				r.exit = true
+				return
 			}
-			if r.key(context.Background(), b) {
-				return true
+			if r.o.RawSession && r.o.ExitOnInterrupt && (b == 0x03 || b == 0x04) {
+				r.exit = true
+				return
 			}
-		default:
-			return false
+		case <-quiet.C:
+			return
+		case <-limit.C:
+			quiet.Stop()
+			return
 		}
 	}
 }

@@ -251,7 +251,7 @@ func TestWatch(t *testing.T) {
 					s.listErr = map[int]error{1: errors.New("connection refused")}
 					s.mu.Unlock()
 				}},
-				{wait: "bouncer: reconnected"}, {wait: "approval needed [a1]"}, {keys: "s\r"}, {wait: "[a1] allowed"}, {keys: "\x03"},
+				{wait: "bouncer: reconnected\r\n\r\n=== approval needed [a1]"}, {keys: "s\r"}, {wait: "[a1] allowed"}, {keys: "\x03"},
 			},
 			wantSettl: []watchSettled{{conn: 2, id: "a1", created: now, answer: prompt.Answer{Allow: true, Remember: true}}},
 			wantOrder: []string{
@@ -264,7 +264,7 @@ func TestWatch(t *testing.T) {
 		tester(t, testCase{
 			server: &watchServer{list: []prompt.Pending{p1}, setErr: map[int]error{1: errors.New("connection reset")}},
 			steps: []step{
-				{wait: "[a1]"}, {keys: "y\r"}, {wait: "bouncer: reconnected"}, {wait: "approval needed [a1]"},
+				{wait: "[a1]"}, {keys: "y\r"}, {wait: "bouncer: reconnected\r\n\r\n=== approval needed [a1]"},
 				{keys: "n\r"}, {wait: "[a1] denied"}, {keys: "\x03"},
 			},
 			wantSettl: []watchSettled{

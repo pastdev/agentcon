@@ -106,11 +106,14 @@ type step struct {
 	event *Event
 	keys  string
 	wait  string
+	pause time.Duration
 }
 
 func send(ev Event) step     { return step{event: &ev} }
 func typed(keys string) step { return step{keys: keys} }
 func wait(s string) step     { return step{wait: s} }
+
+func pause(d time.Duration) step { return step{pause: d} }
 
 func TestRun(t *testing.T) {
 	type testCase struct {
@@ -151,6 +154,8 @@ func TestRun(t *testing.T) {
 			case st.keys != "":
 				_, err := io.WriteString(w, st.keys)
 				require.NoError(t, err)
+			case st.pause > 0:
+				time.Sleep(st.pause)
 			case st.wait != "":
 				require.Eventually(t, func() bool { return strings.Contains(out.String(), st.wait) },
 					2*time.Second, 5*time.Millisecond, "never saw %q in %q", st.wait, out.String())
@@ -326,6 +331,27 @@ func TestRun(t *testing.T) {
 			},
 			wantSettl: []settled{{id: "a1", answer: prompt.Answer{Allow: true}}},
 			wantOrder: []string{"[a1] allowed", "[b2] replaced before it was shown", "input needed [b2]"},
+		})
+	})
+	d := pending("d4", prompt.KindConfirm)
+	t.Run("input typed ahead never answers the next prompt", func(t *testing.T) {
+		tester(t, testCase{
+			steps: []step{
+				send(Event{Type: EventPending, Pending: a}), send(Event{Type: EventPending, Pending: d}), wait("approval needed [a1]"),
+				typed("y\ry\r"), wait("approval needed [d4]"), pause(200 * time.Millisecond),
+			},
+			wantSettl: []settled{{id: "a1", answer: prompt.Answer{Allow: true}}},
+			hideOut:   []string{"[d4] allowed"},
+		})
+	})
+	t.Run("input buffered when the shown prompt is settled elsewhere never answers the next", func(t *testing.T) {
+		tester(t, testCase{
+			steps: []step{
+				send(Event{Type: EventPending, Pending: a}), send(Event{Type: EventPending, Pending: d}), wait("approval needed [a1]"),
+				send(Event{Type: EventSettled, Pending: a, Verdict: "settled elsewhere"}), typed("y\r"),
+				wait("approval needed [d4]"), pause(200 * time.Millisecond),
+			},
+			hideOut: []string{"[d4] allowed"},
 		})
 	})
 	t.Run("ctrl-c declines by default", func(t *testing.T) {
