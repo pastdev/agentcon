@@ -75,7 +75,28 @@ bouncer: stopped watching
 - A queued prompt that vanishes before it is shown is reported too, for example `[p2xq] expired before it was shown (filter:github: push to pastdev/agentcon)`.
 - Lines raised while a prompt shows are held until that prompt is settled, so they never split the input line.
 - A poll that raced an answer never shows the prompt again, because the watcher queues only prompts its last poll did not list.
-  A prompt is matched by id and creation time, so a reused id counts as a new prompt.
+
+### Prompt identity
+
+The broker may reuse an id once its prompt settles.
+An answer meant for the original must never settle the replacement.
+
+- A prompt's identity is its id and its creation time, `prompt.Ref{ID, Created}`.
+- The prompter matches the queue, the shown prompt, and settled events by identity, and `Settler` receives the whole `prompt.Pending`.
+- A pending event with the shown prompt's id but a different creation time prints `[id] replaced`.
+  It drops the typed input and queues the new prompt.
+  This does not depend on the order of the poller's events.
+- The broker checks identity when it settles, so no race remains between a client check and settlement.
+  `Broker.AnswerRef` and `Broker.DeclineRef` compare `Created` under the broker lock and return `ErrNotFound` on a mismatch.
+  `Answer` and `Decline` use a zero `Created`, which skips the check, so in-process callers are unchanged.
+- The control API takes an optional `created` in the `POST /_bouncer/prompts/{id}` body and an optional `?created=` on `DELETE`.
+  A mismatch is a 404.
+  Clients that omit it keep working.
+  An older sidecar ignores it, so a new watcher against an old sidecar loses the check.
+- `mgmt.Client` adds `AnswerPending(ctx, p, a)` and `DeclinePending(ctx, p)`, which send `Created`.
+  `host.PromptClient` requires them instead of `PromptAnswerer`.
+  `AnswerAtTerminal` uses them when its client has them, so a single answer gets the check too.
+- The watcher reports a mismatch like any not found answer, as settled elsewhere.
 - On a disconnect, the watcher waits for the prompter to drop the showing prompt before it reconnects.
   An answer typed for the old connection is then refused with `disconnected, answer discarded` and never reaches the new one.
 - A refused answer, such as `prompts.cli: false`, is reported as `[id] not settled: <reason>` without a reconnect.
@@ -97,6 +118,11 @@ bouncer: stopped watching
 - Prompter core: a fake terminal and an event channel cover ordering, a showing prompt settled elsewhere, held lines, reset, Ctrl-C under each raw mode, and secret echo.
 - Daemon adapter: the existing daemon prompter tests keep passing.
 - Watch: a fake `PromptClient` covers vanish labels, the settle race, not found on settle, disconnect then reconnect, and a failed first connect.
+- Prompt identity regressions:
+  - Watch: a replacement with the shown prompt's id drops the typed input, and the next answer goes to the replacement with its creation time.
+  - Watch: an answer sent after the replacement but before a poll sees it is refused by a fake server that checks `Created`, and is reported as settled elsewhere.
+  - Broker: answer and decline refuse a ref whose creation time does not match.
+  - Control API: a mismatched `created` is a 404 for answer and decline.
 - Smoke: `watch_smoke.py` runs a real `bouncer serve` on loopback and drives `--watch` on a pty.
   It needs no credentials, so it runs in the agent container rather than as a handoff.
   It covers an answer, a prompt denied elsewhere while queued, a sidecar restart on a new port, and Ctrl-C.
