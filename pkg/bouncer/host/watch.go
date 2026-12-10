@@ -164,16 +164,17 @@ func (w *watcher) poll(ctx context.Context, first []prompt.Pending) {
 	defer ticker.Stop()
 	err := w.apply(ctx, first)
 	for ctx.Err() == nil {
-		if err != nil {
-			w.reconnect(ctx, err)
-		} else {
+		if err == nil {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
 			case err = <-w.poke:
-				w.reconnect(ctx, err)
 			}
+		}
+		if err != nil && !w.reconnect(ctx, err) {
+			// Canceled before a new client was installed.
+			return
 		}
 		err = w.sync(ctx)
 	}
@@ -236,8 +237,8 @@ func (w *watcher) apply(ctx context.Context, list []prompt.Pending) error {
 
 // reconnect drops the connection, waits until the prompter has dropped
 // what it showed for it, and calls Connect with backoff until it works or
-// ctx ends.
-func (w *watcher) reconnect(ctx context.Context, cause error) {
+// ctx ends. It reports whether a new client is installed.
+func (w *watcher) reconnect(ctx context.Context, cause error) bool {
 	w.mu.Lock()
 	w.client = nil
 	w.known = map[string]prompt.Pending{}
@@ -248,12 +249,12 @@ func (w *watcher) reconnect(ctx context.Context, cause error) {
 		Message: fmt.Sprintf("bouncer: disconnected (%v), reconnecting", cause),
 		Done:    done,
 	}) {
-		return
+		return false
 	}
 	select {
 	case <-done:
 	case <-ctx.Done():
-		return
+		return false
 	}
 	delay := w.clock.reconnectFirst
 	for {
@@ -261,7 +262,7 @@ func (w *watcher) reconnect(ctx context.Context, cause error) {
 		select {
 		case <-ctx.Done():
 			t.Stop()
-			return
+			return false
 		case <-t.C:
 		}
 		c, err := w.connect(ctx)
@@ -277,7 +278,7 @@ func (w *watcher) reconnect(ctx context.Context, cause error) {
 			default:
 			}
 			w.send(ctx, prompter.Event{Type: prompter.EventNotice, Message: "bouncer: reconnected"})
-			return
+			return true
 		}
 		delay = min(delay*2, w.clock.reconnectMax)
 	}

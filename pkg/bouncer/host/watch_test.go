@@ -45,6 +45,8 @@ type watchServer struct {
 	listErr map[int]error
 	setErr  map[int]error
 	connErr []error
+	// refuse fails every Connect while set.
+	refuse bool
 }
 
 func (s *watchServer) setList(list ...prompt.Pending) {
@@ -62,6 +64,9 @@ func (s *watchServer) settled() []watchSettled {
 func (s *watchServer) connect(context.Context) (PromptClient, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.refuse {
+		return nil, errors.New("no sidecar")
+	}
 	if len(s.connErr) > 0 {
 		err := s.connErr[0]
 		s.connErr = s.connErr[1:]
@@ -131,6 +136,8 @@ func TestWatch(t *testing.T) {
 		keys   string
 		change func(*watchServer)
 		wait   string
+		// cancel ends the watch context.
+		cancel bool
 	}
 	type testCase struct {
 		server    *watchServer
@@ -161,6 +168,8 @@ func TestWatch(t *testing.T) {
 				require.NoError(t, err)
 			case st.change != nil:
 				st.change(tc.server)
+			case st.cancel:
+				cancel()
 			case st.wait != "":
 				require.Eventually(t, func() bool { return strings.Contains(out.String(), st.wait) },
 					2*time.Second, 2*time.Millisecond, "never saw %q in %q", st.wait, out.String())
@@ -321,6 +330,22 @@ func TestWatch(t *testing.T) {
 			},
 			wantSettl: []watchSettled{{conn: 1, id: "a1", created: now, answer: prompt.Answer{Allow: true}}},
 			wantOrder: []string{"push", "[a1] settled elsewhere", "approval needed [a1]", "delete", "[a1] left pending"},
+		})
+	})
+	t.Run("exiting while waiting to reconnect", func(t *testing.T) {
+		tester(t, testCase{
+			server: &watchServer{list: []prompt.Pending{p1}},
+			steps: []step{
+				{wait: "[a1]"},
+				{change: func(s *watchServer) {
+					s.mu.Lock()
+					s.refuse = true
+					s.listErr = map[int]error{1: errors.New("connection refused")}
+					s.mu.Unlock()
+				}},
+				{wait: "bouncer: disconnected"}, {cancel: true},
+			},
+			wantOrder: []string{"bouncer: disconnected (list prompts: connection refused), reconnecting", "bouncer: stopped watching"},
 		})
 	})
 	t.Run("a failed first connect is returned", func(t *testing.T) {

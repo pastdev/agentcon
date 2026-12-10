@@ -27,6 +27,7 @@ Downstream hosts share the same watcher through `pkg/bouncer/host`.
 - After a successful start, a `Prompts` error, or a settle error other than not found, is a disconnect.
 - On a disconnect, Watch prints a warning and clears the queue and any partial input.
   It retries `Connect` with backoff from 1s to 30s.
+  Canceling while it waits to reconnect ends the watch without polling again.
 - On success it prints `bouncer: reconnected`.
   Prompts still pending are shown again from the start.
 
