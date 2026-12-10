@@ -109,7 +109,9 @@ An answer meant for the original must never settle the replacement.
 - Text and secret prompts show session, profile, request detail, and origin when they are set, and skip empty ones.
   Their hint follows the mode.
   Watch shows `empty declines, Ctrl-C leaves pending`, and the daemon keeps `empty or Ctrl-C declines`.
-- A key typed while a prompt is being settled is dropped, so it never answers the next prompt.
+- The next prompt shows only after no key has arrived for 50ms.
+  Keys typed meanwhile are dropped and restart the wait, with no upper limit, so a burst of any length never answers it.
+  The wait does not block the loop, so events are still handled during it.
   Ctrl-C and Ctrl-D still count.
 - `mgmt.Client` returns a `*mgmt.StatusError` for a refused request, and it matches a new `mgmt.ErrNotFound` on HTTP 404 through `errors.Is`.
   Its text is still the daemon's message.

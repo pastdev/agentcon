@@ -107,10 +107,10 @@ func Run(ctx context.Context, in Terminal, out io.Writer, events <-chan Event, s
 	defer r.cooked()
 	r.keys = readKeys(ctx, in)
 	for {
-		if r.exit {
-			return nil
-		}
 		select {
+		case <-r.quietC():
+			r.quiet = nil
+			r.present()
 		case <-ctx.Done():
 			r.leave()
 			return nil
@@ -150,9 +150,9 @@ type runner struct {
 	held    []string
 	restore func()
 	keys    <-chan byte
-	// exit ends Run at the next turn of its loop, for an interrupt or
-	// closed input seen while discarding typeahead.
-	exit bool
+	// quiet, while set, holds the next prompt until no key has arrived
+	// for typeaheadQuiet.
+	quiet *time.Timer
 }
 
 func (r *runner) printf(format string, args ...any) {
@@ -247,6 +247,11 @@ func (r *runner) remove(p prompt.Pending, verdict string) {
 // key handles one keystroke and reports whether Run should end.
 func (r *runner) key(ctx context.Context, b byte) bool {
 	if r.showing == nil {
+		// Typed with no prompt showing. While a prompt waits to show, the
+		// key restarts the wait, so it never answers that prompt.
+		if r.quiet != nil {
+			r.quiet.Reset(typeaheadQuiet)
+		}
 		return r.o.RawSession && r.o.ExitOnInterrupt && (b == 0x03 || b == 0x04)
 	}
 	line, done, err := r.editor.Key(b)
@@ -322,13 +327,15 @@ func (r *runner) showNext() {
 	r.cooked()
 	r.showing = nil
 	r.flushHeld()
-	if len(r.queue) == 0 {
+	if len(r.queue) == 0 || r.quiet != nil {
 		return
 	}
-	r.discardTypeahead()
-	if r.exit {
-		return
-	}
+	r.quiet = time.NewTimer(typeaheadQuiet)
+}
+
+// present shows the first queued prompt that can be read, once input has
+// gone quiet.
+func (r *runner) present() {
 	for len(r.queue) > 0 {
 		p := r.queue[0]
 		r.queue = r.queue[1:]
@@ -426,41 +433,18 @@ func readKeys(ctx context.Context, in io.Reader) <-chan byte {
 	return keys
 }
 
-const (
-	// typeaheadQuiet is how long no key must arrive before typeahead is
-	// considered discarded. A paste or buffered burst arrives well within
-	// it.
-	typeaheadQuiet = 50 * time.Millisecond
-	// typeaheadMax bounds discarding, so a held key cannot stall a prompt.
-	typeaheadMax = 500 * time.Millisecond
-)
+// typeaheadQuiet is how long no key must arrive before the next prompt
+// shows. Keys typed while it waits are dropped and restart the wait, so a
+// paste or buffered burst of any length never answers it. Events are
+// still handled meanwhile.
+const typeaheadQuiet = 50 * time.Millisecond
 
-// discardTypeahead drops keys until none arrive for typeaheadQuiet, or
-// for at most typeaheadMax. With RawSession and ExitOnInterrupt, Ctrl-C
-// and Ctrl-D still count and set exit, as does closed input.
-func (r *runner) discardTypeahead() {
-	limit := time.NewTimer(typeaheadMax)
-	defer limit.Stop()
-	for {
-		quiet := time.NewTimer(typeaheadQuiet)
-		select {
-		case b, ok := <-r.keys:
-			quiet.Stop()
-			if !ok {
-				r.exit = true
-				return
-			}
-			if r.o.RawSession && r.o.ExitOnInterrupt && (b == 0x03 || b == 0x04) {
-				r.exit = true
-				return
-			}
-		case <-quiet.C:
-			return
-		case <-limit.C:
-			quiet.Stop()
-			return
-		}
+// quietC fires when the next prompt may show. It is nil unless one waits.
+func (r *runner) quietC() <-chan time.Time {
+	if r.quiet == nil {
+		return nil
 	}
+	return r.quiet.C
 }
 
 // crlfWriter ends lines with a carriage return too. Raw mode turns off

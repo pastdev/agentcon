@@ -107,6 +107,13 @@ type step struct {
 	keys  string
 	wait  string
 	pause time.Duration
+	// burst, with keys, types keys every 10ms for this long in the
+	// background while later steps run.
+	burst time.Duration
+	// bursting checks that a background burst is still typing.
+	bursting bool
+	// burstDone waits for a background burst to finish.
+	burstDone bool
 }
 
 func send(ev Event) step     { return step{event: &ev} }
@@ -114,6 +121,8 @@ func typed(keys string) step { return step{keys: keys} }
 func wait(s string) step     { return step{wait: s} }
 
 func pause(d time.Duration) step { return step{pause: d} }
+
+func burst(keys string, d time.Duration) step { return step{keys: keys, burst: d} }
 
 func TestRun(t *testing.T) {
 	type testCase struct {
@@ -143,8 +152,23 @@ func TestRun(t *testing.T) {
 			_ = w.Close()
 			assert.NoError(t, <-done)
 		})
+		var bursting sync.WaitGroup
+		burstEnd := time.Time{}
+		t.Cleanup(bursting.Wait)
 		for _, st := range tc.steps {
 			switch {
+			case st.burst > 0:
+				burstEnd = time.Now().Add(st.burst)
+				bursting.Go(func() {
+					for time.Now().Before(burstEnd) {
+						_, _ = io.WriteString(w, st.keys)
+						time.Sleep(10 * time.Millisecond)
+					}
+				})
+			case st.burstDone:
+				bursting.Wait()
+			case st.bursting:
+				require.True(t, time.Now().Before(burstEnd), "the burst ended first: %q", out.String())
 			case st.event != nil:
 				select {
 				case events <- *st.event:
@@ -384,6 +408,30 @@ func TestRun(t *testing.T) {
 				wait("approval needed [d4]"), pause(200 * time.Millisecond),
 			},
 			hideOut: []string{"[d4] allowed"},
+		})
+	})
+	t.Run("a burst longer than any limit never answers the next prompt", func(t *testing.T) {
+		tester(t, testCase{
+			steps: []step{
+				send(Event{Type: EventPending, Pending: a}), send(Event{Type: EventPending, Pending: d}), wait("approval needed [a1]"),
+				burst("y\r", 800*time.Millisecond), wait("[a1] allowed"), {bursting: true}, {burstDone: true},
+				wait("approval needed [d4]"), typed("n\r"), wait("[d4] denied"),
+			},
+			wantSettl: []settled{{id: "a1", answer: prompt.Answer{Allow: true}}, {id: "d4", answer: prompt.Answer{}}},
+			hideOut:   []string{"[d4] allowed"},
+		})
+	})
+	t.Run("events are handled while a burst holds the next prompt", func(t *testing.T) {
+		tester(t, testCase{
+			opts: Options{ReportUnshown: true},
+			steps: []step{
+				send(Event{Type: EventPending, Pending: a}), send(Event{Type: EventPending, Pending: d}), wait("approval needed [a1]"),
+				typed("y\r"), wait("[a1] allowed"), burst("x", 800*time.Millisecond),
+				send(Event{Type: EventSettled, Pending: d, Verdict: "settled elsewhere"}),
+				wait("[d4] settled elsewhere before it was shown"), {bursting: true},
+			},
+			wantSettl: []settled{{id: "a1", answer: prompt.Answer{Allow: true}}},
+			hideOut:   []string{"approval needed [d4]"},
 		})
 	})
 	t.Run("ctrl-c declines by default", func(t *testing.T) {
