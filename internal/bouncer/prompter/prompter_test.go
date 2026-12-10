@@ -448,6 +448,24 @@ func TestRun(t *testing.T) {
 			wantOut:  []string{"[a1] left pending"},
 		})
 	})
+	t.Run("ctrl-d after typing exits and leaves a confirm pending", func(t *testing.T) {
+		tester(t, testCase{
+			opts:     Options{RawSession: true, ExitOnInterrupt: true},
+			steps:    []step{send(Event{Type: EventPending, Pending: a}), wait("[a1]"), typed("y"), wait("> y"), typed("\x04")},
+			wantDone: true,
+			wantOut:  []string{"[a1] left pending"},
+			hideOut:  []string{"[a1] allowed"},
+		})
+	})
+	t.Run("ctrl-d after typing exits and leaves a secret pending", func(t *testing.T) {
+		tester(t, testCase{
+			opts:     Options{RawSession: true, ExitOnInterrupt: true},
+			steps:    []step{send(Event{Type: EventPending, Pending: c}), wait("[c3]"), typed("hunter2\x04")},
+			wantDone: true,
+			wantOut:  []string{"[c3] left pending"},
+			hideOut:  []string{"[c3] answered", "hunter2"},
+		})
+	})
 	t.Run("ctrl-d exits while idle", func(t *testing.T) {
 		tester(t, testCase{
 			opts:     Options{RawSession: true, ExitOnInterrupt: true},

@@ -254,14 +254,15 @@ func (r *runner) key(ctx context.Context, b byte) bool {
 		}
 		return r.o.RawSession && r.o.ExitOnInterrupt && (b == 0x03 || b == 0x04)
 	}
+	if r.o.ExitOnInterrupt && (b == 0x03 || b == 0x04) {
+		// Before the editor, which would submit a typed line on Ctrl-D.
+		r.leave()
+		return true
+	}
 	line, done, err := r.editor.Key(b)
 	switch {
 	case err != nil:
 		// Ctrl-C, or Ctrl-D on an empty line.
-		if r.o.ExitOnInterrupt {
-			r.leave()
-			return true
-		}
 		r.decline(ctx, *r.showing)
 	case done:
 		r.submit(ctx, *r.showing, string(line))

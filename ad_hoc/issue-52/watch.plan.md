@@ -48,6 +48,7 @@ Downstream hosts share the same watcher through `pkg/bouncer/host`.
 - Keys typed while no prompt shows are discarded.
 - Ctrl-C and Ctrl-D exit at any time without settling anything, and exit 0.
   A showing prompt is reported as `[id] left pending`.
+  The prompter handles them before the line editor, so Ctrl-D never submits a typed line.
   This supersedes the issue's "Ctrl-C attempts to decline the displayed prompt".
   Declining is an action, since it refuses a confirm or fails a credential source at once.
   An explicit refusal is `n` or `d` on a confirm or claim, or an empty text or secret answer.
