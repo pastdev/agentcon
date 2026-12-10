@@ -150,6 +150,22 @@ type Pending struct {
 	Expires       time.Time  `json:"expires"`
 }
 
+// Ref identifies one prompt. The broker may reuse an id once its prompt
+// settles, so Created tells the two apart. A zero Created matches any
+// prompt with the id.
+type Ref struct {
+	ID      string
+	Created time.Time
+}
+
+// Ref returns the identity of p.
+func (p Pending) Ref() Ref { return Ref{ID: p.ID, Created: p.Created} }
+
+// Matches reports whether r identifies p.
+func (r Ref) Matches(p Pending) bool {
+	return r.ID == p.ID && (r.Created.IsZero() || r.Created.Equal(p.Created))
+}
+
 // Event notifies subscribers of changes. Allowed is set only for an
 // answered confirm or claim.
 type Event struct {
@@ -248,9 +264,9 @@ func (t *Ticket) Wait(ctx context.Context) (Answer, error) {
 	case r := <-t.e.done:
 		return r.answer, r.err
 	case <-timer.C:
-		t.b.settle(t.e.ID, result{err: ErrExpired}, OutcomeExpired)
+		t.b.settle(t.e.Ref(), result{err: ErrExpired}, OutcomeExpired)
 	case <-ctx.Done():
-		t.b.settle(t.e.ID, result{err: fmt.Errorf("prompt %s: %w", t.e.ID, ctx.Err())}, OutcomeWithdrawn)
+		t.b.settle(t.e.Ref(), result{err: fmt.Errorf("prompt %s: %w", t.e.ID, ctx.Err())}, OutcomeWithdrawn)
 	}
 	// Settling above loses to a concurrent answer, so take whatever won.
 	r := <-t.e.done
@@ -262,13 +278,20 @@ func (b *Broker) Ask(ctx context.Context, q Question) (Answer, error) {
 	return b.Raise(q).Wait(ctx)
 }
 
-// Answer settles a pending question with the human's reply.
+// Answer settles the pending question with the id, whichever prompt it
+// is, with the human's reply.
 func (b *Broker) Answer(id string, a Answer) error {
+	return b.AnswerRef(Ref{ID: id}, a)
+}
+
+// AnswerRef settles the pending question r identifies with the human's
+// reply. It returns ErrNotFound when the id now belongs to another prompt.
+func (b *Broker) AnswerRef(r Ref, a Answer) error {
 	b.mu.Lock()
-	e, ok := b.pending[id]
+	e, ok := b.pending[r.ID]
 	b.mu.Unlock()
-	if !ok {
-		return fmt.Errorf("%w: %s", ErrNotFound, id)
+	if !ok || !r.Matches(e.Pending) {
+		return fmt.Errorf("%w: %s", ErrNotFound, r.ID)
 	}
 	switch e.Kind {
 	case KindConfirm:
@@ -287,30 +310,37 @@ func (b *Broker) Answer(id string, a Answer) error {
 			return fmt.Errorf("%w: a %s prompt takes only a non-empty value", ErrInvalidAnswer, e.Kind)
 		}
 	}
-	if !b.settle(id, result{answer: a}, OutcomeAnswered) {
-		return fmt.Errorf("%w: %s", ErrNotFound, id)
+	if !b.settle(r, result{answer: a}, OutcomeAnswered) {
+		return fmt.Errorf("%w: %s", ErrNotFound, r.ID)
 	}
 	return nil
 }
 
-// Decline settles a pending question without an answer.
+// Decline settles the pending question with the id, whichever prompt it
+// is, without an answer.
 func (b *Broker) Decline(id string) error {
-	if !b.settle(id, result{err: ErrDeclined}, OutcomeDeclined) {
-		return fmt.Errorf("%w: %s", ErrNotFound, id)
+	return b.DeclineRef(Ref{ID: id})
+}
+
+// DeclineRef settles the pending question r identifies without an answer.
+// It returns ErrNotFound when the id now belongs to another prompt.
+func (b *Broker) DeclineRef(r Ref) error {
+	if !b.settle(r, result{err: ErrDeclined}, OutcomeDeclined) {
+		return fmt.Errorf("%w: %s", ErrNotFound, r.ID)
 	}
 	return nil
 }
 
-// settle delivers r to the asker once. It reports false when the question
-// was already settled.
-func (b *Broker) settle(id string, r result, outcome string) bool {
+// settle delivers r to the asker of the question ref identifies, once.
+// It reports false when that question is no longer pending.
+func (b *Broker) settle(ref Ref, r result, outcome string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	e, ok := b.pending[id]
-	if !ok {
+	e, ok := b.pending[ref.ID]
+	if !ok || !ref.Matches(e.Pending) {
 		return false
 	}
-	delete(b.pending, id)
+	delete(b.pending, ref.ID)
 	e.done <- r
 	b.broadcast(Event{
 		Type:    "settled",

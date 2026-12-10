@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/pastdev/agentcon/pkg/bouncer/claims"
 	"github.com/pastdev/agentcon/pkg/bouncer/prompt"
@@ -74,7 +75,51 @@ func TestClient(t *testing.T) {
 			check: func(t *testing.T, c *Client) {
 				t.Helper()
 				err := c.EndSession(t.Context(), "missing")
-				require.ErrorContains(t, err, "no such session")
+				require.EqualError(t, err, "no such session")
+				require.ErrorIs(t, err, ErrNotFound)
+				var se *StatusError
+				require.ErrorAs(t, err, &se)
+				assert.Equal(t, http.StatusNotFound, se.Code)
+			},
+		})
+	})
+	t.Run("settles a pending prompt by its identity", func(t *testing.T) {
+		created := time.Date(2026, 12, 9, 12, 0, 0, 123456789, time.FixedZone("x", -5*3600))
+		p := prompt.Pending{ID: "a/1", Created: created}
+		mux := http.NewServeMux()
+		mux.HandleFunc("POST /_bouncer/prompts/{id}", func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "a/1", r.PathValue("id"))
+			body, _ := io.ReadAll(r.Body)
+			assert.JSONEq(t, `{"allow":true,"remember":true,"created":"2026-12-09T12:00:00.123456789-05:00"}`, string(body))
+			w.WriteHeader(http.StatusNoContent)
+		})
+		mux.HandleFunc("DELETE /_bouncer/prompts/{id}", func(w http.ResponseWriter, r *http.Request) {
+			got, err := time.Parse(time.RFC3339Nano, r.URL.Query().Get("created"))
+			assert.NoError(t, err)
+			assert.True(t, created.Equal(got), "created %s", got)
+			w.WriteHeader(http.StatusNoContent)
+		})
+		tester(t, testCase{
+			handler: mux,
+			check: func(t *testing.T, c *Client) {
+				t.Helper()
+				err := c.AnswerPending(t.Context(), p, prompt.Answer{Allow: true, Remember: true})
+				require.NoError(t, err)
+				err = c.DeclinePending(t.Context(), p)
+				require.NoError(t, err)
+			},
+		})
+	})
+	t.Run("other statuses are not ErrNotFound", func(t *testing.T) {
+		tester(t, testCase{
+			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "prompts.cli: false", http.StatusForbidden)
+			}),
+			check: func(t *testing.T, c *Client) {
+				t.Helper()
+				err := c.DeclinePrompt(t.Context(), "abc")
+				require.EqualError(t, err, "prompts.cli: false")
+				assert.NotErrorIs(t, err, ErrNotFound)
 			},
 		})
 	})

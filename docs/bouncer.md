@@ -681,6 +681,7 @@ Several places can answer a pending prompt.
 - `agentcon run` answers prompts at its terminal while the sidecar starts.
 - An interactive `agentcon bouncer serve` shows prompts one at a time.
 - `agentcon bouncer prompts` lists them from another terminal, and `agentcon bouncer answer <id>` answers one there.
+- `agentcon bouncer prompts --watch` answers them at another terminal as they arrive, one at a time.
 - `agentcon bouncer approve <id>` and `agentcon bouncer deny <id>` answer a `confirm`, and `--session` remembers the answer.
   They answer a `claim` too, where `approve --session` adds the claim and `deny --session` is refused.
 - `agentcon bouncer decline <id>` refuses to answer a prompt of any kind.
@@ -692,6 +693,7 @@ That makes a look-alike letter from another script visible, such as a Cyrillic `
 
 At a terminal, Enter answers.
 An empty `text` or `secret` declines, and so does Ctrl-C.
+`prompts --watch` is the exception: Ctrl-C and Ctrl-D stop watching and leave the shown prompt pending, so another terminal can still answer it.
 A declined or expired approval or claim request is a deny.
 A declined master password fails that vault's unlock.
 
@@ -894,6 +896,9 @@ A `claim` prompt also lists `claim` (`{"type","value"}`) and `session_claims`, t
 Answer it with `{"allow":true,"remember":true}` to add the claim, `{"allow":true}` to allow once, or `{"allow":false}` to deny.
 A claim denial is never remembered, so `{"allow":false,"remember":true}` is refused.
 `DELETE /_bouncer/prompts/PROMPT_ID` declines.
+An id may be reused once its prompt settles.
+To settle only the prompt you listed, send its `created` time as listed, in the answer body or as `?created=` on the `DELETE`.
+A prompt that no longer matches is a 404.
 A password retry and a verification code each arrive as a new prompt.
 The message names the method, `authenticator app` for TOTP or `new device email` for the code Bitwarden emails on an unknown device.
 Read a code when its prompt appears, not before.
@@ -957,7 +962,7 @@ Creating the containers stays with the caller.
 
 | Package | Use |
 |---|---|
-| `pkg/bouncer/host` | `Check`, `CheckPromptable`, `PrepareCredentials`, `WaitReady`, `NotifyPrompts`, `AnswerAtTerminal`, `AgentLayout`, `WriteAgentPayload`, `AgentEnv` |
+| `pkg/bouncer/host` | `Check`, `CheckPromptable`, `PrepareCredentials`, `WaitReady`, `NotifyPrompts`, `AnswerAtTerminal`, `Watch`, `AgentLayout`, `WriteAgentPayload`, `AgentEnv` |
 | `pkg/bouncer/mgmt` | the [management API](#management-api) client |
 | `pkg/bouncer/prompt` | pending prompts and answers |
 | `pkg/bouncer/envexport` | the agent environment from session values |
@@ -974,6 +979,11 @@ In order:
 5. `host.WaitReady` answers prompts at a terminal until the sidecar is ready.
 6. `CreateSession` and `Trust`, then `host.WriteAgentPayload` and `host.AgentEnv` for the agent container.
 7. Run `host.NotifyPrompts` under a context cancelled when the agent exits.
+
+`host.Watch` backs `agentcon bouncer prompts --watch` for a separate terminal.
+Its `Connect` callback runs at start and after each disconnect, so a host can find a sidecar that restarted with a new address or token.
+`*mgmt.Client` satisfies the `host.PromptClient` it returns.
+Its `AnswerPending` and `DeclinePending` send the prompt's `created` time, so an answer never settles a newer prompt that reused the id.
 
 `AgentLayout` paths are Linux paths in the agent container.
 `Normalize` fills empty fields from `DefaultAgentLayout` and rejects relative, unclean, overlapping, or hard-to-quote paths.
