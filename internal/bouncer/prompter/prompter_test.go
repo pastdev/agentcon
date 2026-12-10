@@ -222,6 +222,38 @@ func TestRun(t *testing.T) {
 			wantSettl: []settled{{id: "b2", decline: true}},
 		})
 	})
+	full := pending("e5", prompt.KindSecret)
+	full.SessionLabel, full.Profile = "dev", "default"
+	full.Detail, full.Origin = "GET https://vault.example/v1/x", "subrequest of git push"
+	t.Run("a secret prompt shows its request context and the decline hint", func(t *testing.T) {
+		tester(t, testCase{
+			steps:     []step{send(Event{Type: EventPending, Pending: full}), wait("declines > "), typed("\r"), wait("[e5] declined")},
+			wantSettl: []settled{{id: "e5", decline: true}},
+			wantOrder: []string{
+				"input needed [e5] session=dev profile=default source=filter:f expires in 42s", "msg e5",
+				"request: GET https://vault.example/v1/x", "origin: subrequest of git push", "empty or Ctrl-C declines > ",
+			},
+		})
+	})
+	t.Run("a secret prompt in a watch hints that ctrl-c leaves it pending", func(t *testing.T) {
+		tester(t, testCase{
+			opts:     Options{RawSession: true, ExitOnInterrupt: true},
+			steps:    []step{send(Event{Type: EventPending, Pending: full}), wait("pending > "), typed("\x03")},
+			wantDone: true,
+			wantOrder: []string{
+				"input needed [e5] session=dev profile=default", "request: GET", "origin: subrequest",
+				"empty declines, Ctrl-C leaves pending > ", "[e5] left pending",
+			},
+		})
+	})
+	t.Run("a text prompt skips context it does not have", func(t *testing.T) {
+		tester(t, testCase{
+			steps:     []step{send(Event{Type: EventPending, Pending: b}), wait("declines > "), typed("\r"), wait("[b2] declined")},
+			wantSettl: []settled{{id: "b2", decline: true}},
+			wantOut:   []string{"input needed [b2] source=filter:f expires in 42s\r\n  msg b2\r\n  empty or Ctrl-C declines > "},
+			hideOut:   []string{"session=", "profile=", "request:", "origin:"},
+		})
+	})
 	t.Run("a bad choice asks again", func(t *testing.T) {
 		tester(t, testCase{
 			steps:     []step{send(Event{Type: EventPending, Pending: a}), wait("[a1]"), typed("x\rd\r"), wait("[a1] denied")},

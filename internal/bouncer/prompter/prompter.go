@@ -332,7 +332,7 @@ func (r *runner) showNext() {
 	for len(r.queue) > 0 {
 		p := r.queue[0]
 		r.queue = r.queue[1:]
-		show(r.out, p, r.o.Now())
+		show(r.out, p, r.o.Now(), r.o.ExitOnInterrupt)
 		if !r.o.RawSession {
 			restore, err := r.in.Raw()
 			if err != nil {
@@ -360,7 +360,7 @@ func choiceLetters(k prompt.Kind) string {
 	return "y, s, n or d"
 }
 
-func show(out io.Writer, p prompt.Pending, now time.Time) {
+func show(out io.Writer, p prompt.Pending, now time.Time, exitOnInterrupt bool) {
 	d := approval.Display
 	expires := ""
 	if !p.Expires.IsZero() {
@@ -383,8 +383,23 @@ func show(out io.Writer, p prompt.Pending, now time.Time) {
 		return
 	case prompt.KindText, prompt.KindSecret:
 	}
-	_, _ = fmt.Fprintf(out, "\n=== input needed [%s] source=%s%s\n  %s\n  empty or Ctrl-C declines > ",
-		p.ID, d(p.Source, 60), expires, d(p.Message, 300))
+	var fields, lines strings.Builder
+	if session != "" {
+		fmt.Fprintf(&fields, " session=%s", d(session, 60))
+	}
+	if p.Profile != "" {
+		fmt.Fprintf(&fields, " profile=%s", d(p.Profile, 60))
+	}
+	if p.Detail != "" {
+		fmt.Fprintf(&lines, "  request: %s\n", d(p.Detail, 300))
+	}
+	lines.WriteString(approval.OriginLine(p, "  "))
+	hint := "empty or Ctrl-C declines"
+	if exitOnInterrupt {
+		hint = "empty declines, Ctrl-C leaves pending"
+	}
+	_, _ = fmt.Fprintf(out, "\n=== input needed [%s]%s source=%s%s\n  %s\n%s  %s > ",
+		p.ID, fields.String(), d(p.Source, 60), expires, d(p.Message, 300), lines.String(), hint)
 }
 
 // readKeys delivers keystrokes from in until it fails or ctx ends. A read

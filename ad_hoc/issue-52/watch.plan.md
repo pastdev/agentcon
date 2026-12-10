@@ -106,6 +106,9 @@ An answer meant for the original must never settle the replacement.
 - Prompt headers show session, profile, source, message, request detail, origin, and claim lines.
   They add `expires in 42s` at show time.
   The daemon prompter shares the renderer, so its headers gain the expiry too.
+- Text and secret prompts show session, profile, request detail, and origin when they are set, and skip empty ones.
+  Their hint follows the mode.
+  Watch shows `empty declines, Ctrl-C leaves pending`, and the daemon keeps `empty or Ctrl-C declines`.
 - A key typed while a prompt is being settled is dropped, so it never answers the next prompt.
   Ctrl-C and Ctrl-D still count.
 - `mgmt.Client` returns a `*mgmt.StatusError` for a refused request, and it matches a new `mgmt.ErrNotFound` on HTTP 404 through `errors.Is`.
