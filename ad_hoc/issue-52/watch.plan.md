@@ -17,11 +17,14 @@ Downstream hosts share the same watcher through `pkg/bouncer/host`.
 - `Connect` is called at start and after each disconnect, so a host can rediscover a sidecar that restarted with a new address or token.
   `Connect` must not write to the terminal.
 - A failed first `Connect` returns its error.
+- Watch lists prompts once right after the first `Connect`, before it prints its banner or starts the prompter.
+  A failure there returns `list prompts: <reason>`, so a sidecar that refuses the client never starts a retry loop.
+  The poller applies that first list.
 - `AnswerAtTerminal` and `WaitReady` keep their current behavior.
 
 ### Disconnects
 
-- A `Prompts` error, or a settle error other than not found, is a disconnect.
+- After a successful start, a `Prompts` error, or a settle error other than not found, is a disconnect.
 - On a disconnect, Watch prints a warning and clears the queue and any partial input.
   It retries `Connect` with backoff from 1s to 30s.
 - On success it prints `bouncer: reconnected`.
@@ -117,7 +120,7 @@ An answer meant for the original must never settle the replacement.
 
 - Prompter core: a fake terminal and an event channel cover ordering, a showing prompt settled elsewhere, held lines, reset, Ctrl-C under each raw mode, and secret echo.
 - Daemon adapter: the existing daemon prompter tests keep passing.
-- Watch: a fake `PromptClient` covers vanish labels, the settle race, not found on settle, disconnect then reconnect, and a failed first connect.
+- Watch: a fake `PromptClient` covers vanish labels, the settle race, not found on settle, disconnect then reconnect, a failed first connect, and a failed first poll.
 - Prompt identity regressions:
   - Watch: a replacement with the shown prompt's id drops the typed input, and the next answer goes to the replacement with its creation time.
   - Watch: an answer sent after the replacement but before a poll sees it is refused by a fake server that checks `Created`, and is reported as settled elsewhere.

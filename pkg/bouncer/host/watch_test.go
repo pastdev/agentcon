@@ -136,6 +136,7 @@ func TestWatch(t *testing.T) {
 		server    *watchServer
 		steps     []step
 		wantErr   string
+		wantConns int
 		wantSettl []watchSettled
 		wantOrder []string
 	}
@@ -173,11 +174,17 @@ func TestWatch(t *testing.T) {
 		}
 		if tc.wantErr != "" {
 			require.EqualError(t, err, tc.wantErr)
+			assert.Empty(t, out.String())
 		} else {
 			require.NoError(t, err)
 		}
 		got := out.String()
 		assert.Equal(t, tc.wantSettl, tc.server.settled())
+		if tc.wantConns != 0 {
+			tc.server.mu.Lock()
+			assert.Equal(t, tc.wantConns, tc.server.conns)
+			tc.server.mu.Unlock()
+		}
 		at := 0
 		for _, want := range tc.wantOrder {
 			i := strings.Index(got[at:], want)
@@ -320,6 +327,13 @@ func TestWatch(t *testing.T) {
 		tester(t, testCase{
 			server:  &watchServer{connErr: []error{errors.New("no running bouncer")}},
 			wantErr: "connect bouncer: no running bouncer",
+		})
+	})
+	t.Run("a failed first poll is returned", func(t *testing.T) {
+		tester(t, testCase{
+			server:    &watchServer{list: []prompt.Pending{p1}, listErr: map[int]error{1: errors.New("401 unauthorized")}},
+			wantErr:   "list prompts: 401 unauthorized",
+			wantConns: 1,
 		})
 	})
 }

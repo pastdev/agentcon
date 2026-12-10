@@ -71,8 +71,8 @@ type WatchOptions struct {
 // order, until ctx ends or the human types Ctrl-C or Ctrl-D. Stopping
 // leaves the showing prompt pending rather than declining it.
 //
-// A failed first Connect is returned. Later, a failed poll or a failed
-// answer that never reached the daemon is a disconnect: Watch drops the
+// A failed first Connect or first poll is returned. After that start, a
+// failed poll or a failed answer that never reached the daemon is a disconnect: Watch drops the
 // showing prompt and anything typed for it, then calls Connect again with
 // backoff. Prompts that expire or are settled elsewhere are reported.
 //
@@ -99,6 +99,10 @@ func watch(ctx context.Context, tty prompter.Terminal, o WatchOptions, clock wat
 	if err != nil {
 		return fmt.Errorf("connect bouncer: %w", err)
 	}
+	first, err := list(ctx, c)
+	if err != nil {
+		return err
+	}
 	w := &watcher{
 		connect:  o.Connect,
 		interval: interval,
@@ -111,7 +115,7 @@ func watch(ctx context.Context, tty prompter.Terminal, o WatchOptions, clock wat
 	_, _ = fmt.Fprintln(out, "bouncer: watching for prompts (Ctrl-C exits)")
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
-	wg.Go(func() { w.poll(ctx) })
+	wg.Go(func() { w.poll(ctx, first) })
 	err = prompter.Run(ctx, tty, out, w.events, w, prompter.Options{
 		RawSession:      true,
 		ExitOnInterrupt: true,
@@ -153,26 +157,37 @@ func (w *watcher) send(ctx context.Context, ev prompter.Event) bool {
 	}
 }
 
-func (w *watcher) poll(ctx context.Context) {
+// poll applies first, the list from the start, then polls each interval
+// and reconnects on failure.
+func (w *watcher) poll(ctx context.Context, first []prompt.Pending) {
 	ticker := time.NewTicker(w.interval)
 	defer ticker.Stop()
-	for {
-		err := w.sync(ctx)
+	err := w.apply(ctx, first)
+	for ctx.Err() == nil {
 		if err != nil {
-			if ctx.Err() != nil {
+			w.reconnect(ctx, err)
+		} else {
+			select {
+			case <-ctx.Done():
 				return
+			case <-ticker.C:
+			case err = <-w.poke:
+				w.reconnect(ctx, err)
 			}
-			w.reconnect(ctx, err)
-			continue
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		case err = <-w.poke:
-			w.reconnect(ctx, err)
-		}
+		err = w.sync(ctx)
 	}
+}
+
+// list fetches the pending prompts from c.
+func list(ctx context.Context, c PromptClient) ([]prompt.Pending, error) {
+	callCtx, cancel := context.WithTimeout(ctx, watchCallTimeout)
+	defer cancel()
+	l, err := c.Prompts(callCtx)
+	if err != nil {
+		return nil, fmt.Errorf("list prompts: %w", err)
+	}
+	return l, nil
 }
 
 // sync polls once and reports what changed since the last poll.
@@ -180,12 +195,15 @@ func (w *watcher) sync(ctx context.Context) error {
 	w.mu.Lock()
 	c := w.client
 	w.mu.Unlock()
-	callCtx, cancel := context.WithTimeout(ctx, watchCallTimeout)
-	list, err := c.Prompts(callCtx)
-	cancel()
+	l, err := list(ctx, c)
 	if err != nil {
-		return fmt.Errorf("list prompts: %w", err)
+		return err
 	}
+	return w.apply(ctx, l)
+}
+
+// apply reports what changed in list since the last poll.
+func (w *watcher) apply(ctx context.Context, list []prompt.Pending) error {
 	now := w.clock.now()
 	var events []prompter.Event
 	w.mu.Lock()
