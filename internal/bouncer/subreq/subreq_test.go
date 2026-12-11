@@ -206,6 +206,54 @@ func TestDo(t *testing.T) {
 			assert.Empty(t, e.seen[0].header.Values(chain.AwaitHeader), "the upstream never sees the header")
 		})
 	}
+	t.Run("a subrequest waits when its parent must", func(t *testing.T) {
+		type parentCase struct {
+			name string
+			make func() *chain.Request
+			want bool
+		}
+		committed := parent(0)
+		committed.CommitSubrequest(http.MethodPost)
+		ssh := &chain.Request{Ctx: context.Background(), Transport: chain.TransportSSH, Session: parent(0).Session,
+			SSH: &chain.SSHInfo{Host: "github.com", Kind: "git", Command: "git-receive-pack 'o/r.git'"}}
+		for _, pc := range []parentCase{
+			{"plain http", func() *chain.Request { return parent(0) }, false},
+			{"ssh", func() *chain.Request { return ssh }, true},
+			{"committed http", func() *chain.Request { return committed }, true},
+		} {
+			var sawReq *chain.Request
+			e := newEnv(config.UnmatchedDeny, filterFunc(func(req *chain.Request, next chain.Handler) (*chain.Response, error) {
+				sawReq = req
+				return next(req)
+			}))
+			_, _, err := e.router.Do(pc.make(), chain.SubrequestCaller{Filter: "probe"}, chain.SubrequestSpec{URL: "https://api.github.com/repos/o/r"})
+			require.NoError(t, err, pc.name)
+			require.NotNil(t, sawReq, pc.name)
+			assert.Equal(t, pc.want, sawReq.AwaitApproval, pc.name)
+			assert.Equal(t, pc.want, sawReq.MustWait(), pc.name)
+			// The flag carries one level further down.
+			var grandchild *chain.Request
+			e2 := newEnv(config.UnmatchedDeny, filterFunc(func(req *chain.Request, next chain.Handler) (*chain.Response, error) {
+				grandchild = req
+				return next(req)
+			}))
+			_, _, err = e2.router.Do(sawReq, chain.SubrequestCaller{Filter: "probe"}, chain.SubrequestSpec{URL: "https://api.github.com/repos/o/r"})
+			require.NoError(t, err, pc.name)
+			assert.Equal(t, pc.want, grandchild.AwaitApproval, pc.name+" grandchild")
+		}
+	})
+	t.Run("the first write subrequest can still fail fast", func(t *testing.T) {
+		var sawReq *chain.Request
+		e := newEnv(config.UnmatchedDeny, filterFunc(func(req *chain.Request, next chain.Handler) (*chain.Response, error) {
+			sawReq = req
+			return next(req)
+		}))
+		p := parent(0)
+		_, _, err := e.router.Do(p, chain.SubrequestCaller{Filter: "probe"}, chain.SubrequestSpec{URL: "https://api.github.com/repos/o/r", Method: http.MethodPost})
+		require.NoError(t, err)
+		assert.False(t, sawReq.AwaitApproval, "nothing was sent when the child prompts")
+		assert.True(t, p.MustWait(), "the parent waits after sending it")
+	})
 	for method, want := range map[string]string{http.MethodGet: chain.UnwatchedRetry, http.MethodPost: chain.UnwatchedWait} {
 		t.Run("a "+method+" subrequest commits its parent when it would repeat a write", func(t *testing.T) {
 			e := newEnv(config.UnmatchedDeny)

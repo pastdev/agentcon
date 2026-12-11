@@ -76,6 +76,7 @@ X-Bouncer-Denied-By: github-write
 - The wait is bounded by `prompts.timeout` or the call's own `timeout`, as today.
 - Bouncer strips the header from every request before filters see it and before it goes upstream, whether or not a prompt happens.
 - A subrequest takes the opt-in of the request that started it.
+  It also waits when that request is SSH or already sent a write, at any depth, since its client cannot retry safely.
 - Denied answers, timeouts, and policy denials keep their current results.
 
 ### Watcher lease

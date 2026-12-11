@@ -186,6 +186,7 @@ On SSH, `retry` waits, because SSH has no header to opt back in with.
 Once the request was forwarded with a method other than `GET`, `HEAD`, or `OPTIONS`, or a filter sent such a subrequest for it, `retry` waits instead.
 An `ask()` after `await next(req)` on a `POST`, or in `onResponse` after one, prompts and waits.
 After a `GET`, it still fails fast, so a filter can ask before showing a response to the agent.
+A subrequest made for an SSH request, or for a request that already sent a write, waits too, at any depth.
 `kv` writes do not count, so a retry runs them again.
 
 ### Session claims

@@ -210,7 +210,7 @@ X-Bouncer-Denied-By: api rules[0]
 - Once a request was forwarded with a method other than `GET`, `HEAD`, or `OPTIONS`, or a filter sent such a subrequest for it, a later opted-in prompt waits, since a retry would repeat the write.
 - A remembered answer, a claim the session holds, or an identical prompt already pending resolves without failing fast.
 - Denials, timeouts, and policy refusals keep their usual results.
-- An SSH request always waits.
+- An SSH request always waits, and so do the subrequests its filters make, at any depth.
 
 A watcher registers by polling `GET /_bouncer/prompts?watcher=<id>`, which holds a lease for 5 seconds, and `DELETE /_bouncer/watchers/<id>` releases it.
 `<id>` is 1 to 64 letters, digits, `-`, or `_` that the watcher picks.

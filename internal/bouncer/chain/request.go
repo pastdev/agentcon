@@ -98,8 +98,8 @@ type Request struct {
 	SignerRequest bool
 	// Subrequest is set when a filter made this request with subrequest().
 	Subrequest *SubrequestInfo
-	// AwaitApproval is set when the request, or the agent request that
-	// started its subrequest, sent AwaitHeader.
+	// AwaitApproval is set when the request sent AwaitHeader, or, for a
+	// subrequest, when the request that started it must wait.
 	AwaitApproval bool
 	// committed is set once the request was forwarded with a method that
 	// is not safe to repeat, or a filter sent such a subrequest for it.

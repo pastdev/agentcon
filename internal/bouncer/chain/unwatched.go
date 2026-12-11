@@ -79,6 +79,13 @@ func (r *Request) commit(method string) {
 	}
 }
 
+// MustWait reports whether a prompt for r, or for any subrequest made for
+// it, must wait rather than fail fast: the client asked to wait, cannot
+// send the header because it is SSH, or r already sent a write.
+func (r *Request) MustWait() bool {
+	return r != nil && (r.AwaitApproval || r.Transport == TransportSSH || r.committed.Load())
+}
+
 // CommitSubrequest marks r committed when a filter sends a subrequest for
 // it with method, so a later prompt does not invite a retry that would
 // repeat the subrequest.
