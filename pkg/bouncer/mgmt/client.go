@@ -231,6 +231,10 @@ func (c *Client) Prompts(ctx context.Context) ([]prompt.Pending, error) {
 	return list, err
 }
 
+// WatcherLease is how long a watcher counts as present after its last
+// WatchPrompts poll. A watcher polls well within it.
+const WatcherLease = 5 * time.Second
+
 // WatchPrompts lists pending prompts and registers or refreshes the
 // watcher lease for id. While a watcher keeps polling, requests that opted
 // into failing fast prompt instead. id is 1 to 64 letters, digits, '-',

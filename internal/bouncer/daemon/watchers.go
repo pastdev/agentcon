@@ -4,11 +4,13 @@ import (
 	"regexp"
 	"sync"
 	"time"
+
+	"github.com/pastdev/agentcon/pkg/bouncer/mgmt"
 )
 
 // WatcherLease is how long a watcher counts as present after its last
 // poll.
-const WatcherLease = 5 * time.Second
+const WatcherLease = mgmt.WatcherLease
 
 // validWatcherID limits a watcher id to a short token, since it names a
 // map key and shows up in logs.

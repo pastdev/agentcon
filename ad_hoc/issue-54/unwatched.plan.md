@@ -83,6 +83,7 @@ X-Bouncer-Denied-By: github-write
 
 - A watcher's poll is its lease.
   `GET /_bouncer/prompts?watcher=<id>` registers or refreshes a 5s lease.
+- `host.Watch` refuses an `Interval` over half of `mgmt.WatcherLease`, since polling is the only renewal.
 - `<id>` is random and chosen by the client.
   It tells watchers apart and grants nothing.
 - `DELETE /_bouncer/watchers/{id}` clears a lease on a clean exit.

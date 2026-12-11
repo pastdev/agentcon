@@ -1093,6 +1093,7 @@ In order:
 
 `host.Watch` backs `agentcon bouncer prompts --watch` for a separate terminal.
 It registers as a [watcher](#approval-required) while it polls, and releases the lease when it stops.
+Its `Interval` may be at most half of `mgmt.WatcherLease`, since each poll renews the lease.
 Its `Connect` callback runs at start and after each disconnect, so a host can find a sidecar that restarted with a new address or token.
 `*mgmt.Client` satisfies the `host.PromptClient` it returns.
 Its `AnswerPending` and `DeclinePending` send the prompt's `created` time, so an answer never settles a newer prompt that reused the id.

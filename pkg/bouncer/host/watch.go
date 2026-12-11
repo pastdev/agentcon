@@ -73,6 +73,8 @@ type WatchOptions struct {
 	// terminal, which is in raw mode while Watch runs.
 	Connect func(ctx context.Context) (PromptClient, error)
 	// Interval is how often Watch polls. Zero means DefaultWatchInterval.
+	// It may be at most half of mgmt.WatcherLease, since each poll renews
+	// the watcher lease.
 	Interval time.Duration
 }
 
@@ -105,6 +107,11 @@ func watch(ctx context.Context, tty prompter.Terminal, o WatchOptions, clock wat
 	interval := o.Interval
 	if interval == 0 {
 		interval = DefaultWatchInterval
+	}
+	// Each poll renews the lease, so a slower poll would let it lapse
+	// while the watcher is open.
+	if interval > mgmt.WatcherLease/2 {
+		return fmt.Errorf("watch interval %s is longer than half the %s watcher lease", interval, mgmt.WatcherLease)
 	}
 	c, err := o.Connect(ctx)
 	if err != nil {

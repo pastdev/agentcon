@@ -399,3 +399,39 @@ func TestWatchNeedsTerminal(t *testing.T) {
 	err := Watch(context.Background(), WatchOptions{})
 	require.ErrorIs(t, err, ErrNotTerminal)
 }
+
+// TestWatchInterval checks that an interval too slow to renew the lease is
+// refused before connecting.
+func TestWatchInterval(t *testing.T) {
+	type testCase struct {
+		interval time.Duration
+		wantErr  string
+	}
+	tester := func(t *testing.T, tc testCase) {
+		t.Helper()
+		connected := false
+		r, w := io.Pipe()
+		t.Cleanup(func() { _ = w.Close() })
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		err := watch(ctx, pipeTerminal{r}, WatchOptions{Interval: tc.interval, Connect: func(context.Context) (PromptClient, error) {
+			connected = true
+			return nil, errors.New("stop here")
+		}}, watchClock{now: time.Now}, prompter.Style{})
+		if tc.wantErr != "" {
+			require.EqualError(t, err, tc.wantErr)
+			assert.False(t, connected, "refused before connecting")
+			return
+		}
+		require.EqualError(t, err, "connect bouncer: stop here")
+	}
+
+	t.Run("default", func(t *testing.T) { tester(t, testCase{}) })
+	t.Run("half the lease", func(t *testing.T) { tester(t, testCase{interval: mgmt.WatcherLease / 2}) })
+	t.Run("longer than half the lease", func(t *testing.T) {
+		tester(t, testCase{interval: 3 * time.Second, wantErr: "watch interval 3s is longer than half the 5s watcher lease"})
+	})
+	t.Run("longer than the lease", func(t *testing.T) {
+		tester(t, testCase{interval: 10 * time.Second, wantErr: "watch interval 10s is longer than half the 5s watcher lease"})
+	})
+}
