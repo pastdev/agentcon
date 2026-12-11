@@ -3,6 +3,7 @@ package subreq
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -181,6 +182,30 @@ func TestDo(t *testing.T) {
 		}
 	}
 
+	for _, await := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a subrequest takes its parent's await=%v and strips the header", await), func(t *testing.T) {
+			var sawReq *chain.Request
+			e := newEnv(config.UnmatchedDeny, filterFunc(func(req *chain.Request, next chain.Handler) (*chain.Response, error) {
+				sawReq = req
+				return next(req)
+			}))
+			p := parent(0)
+			p.AwaitApproval = await
+			tester(t, testCase{
+				env:    e,
+				parent: p,
+				// A filter cannot opt in for its parent.
+				spec:   chain.SubrequestSpec{URL: "https://api.github.com/repos/o/r", Header: http.Header{chain.AwaitHeader: {"1"}}},
+				status: http.StatusOK,
+				auditN: 1,
+			})
+			require.NotNil(t, sawReq)
+			assert.Equal(t, await, sawReq.AwaitApproval)
+			assert.Empty(t, sawReq.Header.Values(chain.AwaitHeader), "filters never see the header")
+			require.Len(t, e.seen, 1)
+			assert.Empty(t, e.seen[0].header.Values(chain.AwaitHeader), "the upstream never sees the header")
+		})
+	}
 	t.Run("an intercepted host runs the service chain", func(t *testing.T) {
 		var sawReq *chain.Request
 		e := newEnv(config.UnmatchedDeny, filterFunc(func(req *chain.Request, next chain.Handler) (*chain.Response, error) {

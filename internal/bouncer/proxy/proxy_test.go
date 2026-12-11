@@ -114,7 +114,7 @@ func setup(t *testing.T, profileYAML string) *env {
 			return
 		}
 		body, _ := io.ReadAll(r.Body)
-		_, _ = fmt.Fprintf(w, "widget=%s auth=%s private=%s path=%s query=%s body=%s", r.Header.Get("X-Widget-Key"), r.Header.Get("Authorization"), r.Header.Get("Private-Token"), r.URL.EscapedPath(), r.URL.RawQuery, body) //nolint:gosec // test upstream echoes the request on purpose
+		_, _ = fmt.Fprintf(w, "widget=%s auth=%s private=%s path=%s query=%s await=%q body=%s", r.Header.Get("X-Widget-Key"), r.Header.Get("Authorization"), r.Header.Get("Private-Token"), r.URL.EscapedPath(), r.URL.RawQuery, r.Header.Values(chain.AwaitHeader), body) //nolint:gosec // test upstream echoes the request on purpose
 	}))
 	t.Cleanup(e.upstream.Close)
 	_, e.port, _ = net.SplitHostPort(e.upstream.Listener.Addr().String())
@@ -240,6 +240,17 @@ func TestIntercept(t *testing.T) {
 			decisions = append(decisions, a.Decision)
 		}
 		assert.Equal(t, []string{"allow", "allow", "deny"}, decisions)
+	})
+	t.Run("strips the await header before upstream", func(t *testing.T) {
+		e := setup(t, scopedProfile)
+		tester(t, testCase{
+			e:          e,
+			method:     "POST",
+			rawURL:     "https://localhost:" + e.port + "/api/v4/projects/group%2Fproj/issues",
+			hdr:        map[string]string{chain.AwaitHeader: "1"},
+			wantStatus: 200,
+			contains:   []string{"await=[]"},
+		})
 	})
 	t.Run("strips placeholders on an unmatched path", func(t *testing.T) {
 		e := setup(t, scopedProfile)

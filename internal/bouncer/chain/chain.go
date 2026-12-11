@@ -40,6 +40,11 @@ type AskRequest struct {
 	// Origin says where a subrequest came from. It is empty for an agent
 	// request.
 	Origin string
+	// Unwatched is UnwatchedRetry when the caller opted into failing fast
+	// while nobody watches for prompts, and UnwatchedWait otherwise.
+	Unwatched string
+	// Await is set when the request asked to wait anyway.
+	Await bool
 }
 
 // ErrClaimRejected marks a claim request that is invalid or would exceed a
@@ -57,6 +62,9 @@ type ClaimRequest struct {
 	// Origin says where a subrequest came from. It is empty for an agent
 	// request.
 	Origin string
+	// Unwatched and Await work as in AskRequest.
+	Unwatched string
+	Await     bool
 }
 
 // ClaimRequester adds claims to sessions with a human's approval.

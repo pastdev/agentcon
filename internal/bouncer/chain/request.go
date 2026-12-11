@@ -97,6 +97,9 @@ type Request struct {
 	SignerRequest bool
 	// Subrequest is set when a filter made this request with subrequest().
 	Subrequest *SubrequestInfo
+	// AwaitApproval is set when the request, or the agent request that
+	// started its subrequest, sent AwaitHeader.
+	AwaitApproval bool
 	// Placeholders maps each one-time placeholder the calling filter run
 	// issued to its credential name. Only a subrequest carries them.
 	Placeholders map[string]string

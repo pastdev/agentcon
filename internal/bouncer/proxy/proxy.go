@@ -301,6 +301,7 @@ func (s *Server) handleAbsolute(w http.ResponseWriter, r *http.Request) {
 	out.RequestURI = ""
 	out.URL = &u
 	removeHopHeaders(out.Header)
+	chain.TakeAwait(out.Header)
 	resp, err := s.tunnelTransport(prof.AllowPrivate).RoundTrip(out)
 	if err != nil {
 		if errors.Is(err, errNonPublic) {
@@ -360,7 +361,7 @@ func (s *Server) intercept(w http.ResponseWriter, r *http.Request, sess *chain.S
 	req := &chain.Request{
 		Ctx: r.Context(), Transport: chain.TransportHTTP, Session: sess, Profile: prof.Name, Service: svc.Config.Name,
 		Method: r.Method, URL: u, Header: header, Body: chain.NewBody(r.Body),
-		SignerRequest: svc.Config.Signer != nil,
+		SignerRequest: svc.Config.Signer != nil, AwaitApproval: chain.TakeAwait(header),
 	}
 	e := s.entry(sess, svc.Config.Name, req.Describe())
 	defer func() {

@@ -47,6 +47,10 @@ type watchServer struct {
 	connErr []error
 	// refuse fails every Connect while set.
 	refuse bool
+	// watchIDs counts the polls under each watcher id.
+	watchIDs map[string]int
+	// released lists the watcher ids released, in order.
+	released []string
 }
 
 func (s *watchServer) setList(list ...prompt.Pending) {
@@ -83,9 +87,20 @@ type fakePromptClient struct {
 	conn int
 }
 
-func (c *fakePromptClient) Prompts(context.Context) ([]prompt.Pending, error) {
+func (c *fakePromptClient) ReleaseWatcher(_ context.Context, id string) error {
 	c.s.mu.Lock()
 	defer c.s.mu.Unlock()
+	c.s.released = append(c.s.released, id)
+	return nil
+}
+
+func (c *fakePromptClient) WatchPrompts(_ context.Context, id string) ([]prompt.Pending, error) {
+	c.s.mu.Lock()
+	defer c.s.mu.Unlock()
+	if c.s.watchIDs == nil {
+		c.s.watchIDs = map[string]int{}
+	}
+	c.s.watchIDs[id]++
 	err := c.s.listErr[c.conn]
 	if err != nil {
 		return nil, err
@@ -146,6 +161,8 @@ func TestWatch(t *testing.T) {
 		wantConns int
 		wantSettl []watchSettled
 		wantOrder []string
+		// wantReleased is whether the lease is released on exit.
+		wantReleased bool
 	}
 	tester := func(t *testing.T, tc testCase) {
 		t.Helper()
@@ -189,6 +206,19 @@ func TestWatch(t *testing.T) {
 		}
 		got := out.String()
 		assert.Equal(t, tc.wantSettl, tc.server.settled())
+		tc.server.mu.Lock()
+		ids := tc.server.watchIDs
+		released := tc.server.released
+		tc.server.mu.Unlock()
+		if len(ids) > 0 {
+			require.Len(t, ids, 1, "every poll, across reconnects, uses one watcher id")
+			for id := range ids {
+				assert.Regexp(t, `^[0-9a-f]{16}$`, id)
+				if tc.wantReleased {
+					assert.Equal(t, []string{id}, released)
+				}
+			}
+		}
 		if tc.wantConns != 0 {
 			tc.server.mu.Lock()
 			assert.Equal(t, tc.wantConns, tc.server.conns)
@@ -209,8 +239,9 @@ func TestWatch(t *testing.T) {
 				{wait: "watching"}, {change: func(s *watchServer) { s.setList(p1) }},
 				{wait: "approval needed [a1]"}, {keys: "y\r"}, {wait: "[a1] allowed"}, {keys: "\x03"},
 			},
-			wantSettl: []watchSettled{{conn: 1, id: "a1", created: now, answer: prompt.Answer{Allow: true}}},
-			wantOrder: []string{"bouncer: watching for prompts (Ctrl-C exits)", "[a1] allowed", "bouncer: stopped watching"},
+			wantSettl:    []watchSettled{{conn: 1, id: "a1", created: now, answer: prompt.Answer{Allow: true}}},
+			wantOrder:    []string{"bouncer: watching for prompts (Ctrl-C exits)", "[a1] allowed", "bouncer: stopped watching"},
+			wantReleased: true,
 		})
 	})
 	t.Run("ctrl-c leaves the showing prompt pending", func(t *testing.T) {

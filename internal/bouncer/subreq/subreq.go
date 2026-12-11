@@ -95,8 +95,12 @@ func (r *Router) Do(parent *chain.Request, caller chain.SubrequestCaller, spec c
 	for _, k := range hopHeaders {
 		header.Del(k)
 	}
+	// A filter cannot opt a subrequest into waiting. It waits only when
+	// its parent asked to.
+	chain.TakeAwait(header)
 	body := spec.Body
-	info := &chain.SubrequestInfo{Filter: caller.Filter, ID: caller.ID, Depth: depth, Parent: parent.Describe()}
+	info := &chain.SubrequestInfo{Filter: caller.Filter, ID: caller.ID, Depth: depth, Parent: parent.Describe(),
+		AwaitApproval: parent.AwaitApproval}
 
 	base := parent.Ctx
 	if base == nil {
@@ -212,7 +216,7 @@ func (r *Router) hop(ctx context.Context, sess *chain.Session, info *chain.Subre
 	req := &chain.Request{
 		Ctx: ctx, Transport: chain.TransportHTTP, Session: live, Profile: live.Profile,
 		Method: method, URL: u, Header: header.Clone(), Body: chain.BytesBody(body), Subrequest: info,
-		Placeholders: placeholders,
+		Placeholders: placeholders, AwaitApproval: info.AwaitApproval,
 	}
 	e := audit.Entry{
 		Session: live.ID, Label: live.Label, Profile: live.Profile, Transport: chain.TransportHTTP,

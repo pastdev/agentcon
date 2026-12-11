@@ -540,3 +540,38 @@ func TestBitwardenEndpoints(t *testing.T) {
 		tester(t, testCase{server: "https://user:pass@vault.example.com", wantErr: true}) //nolint:gosec // fake credentials the test expects to be rejected
 	})
 }
+
+func TestParseUnwatched(t *testing.T) {
+	type testCase struct {
+		rule    string
+		wantErr string
+	}
+	tester := func(t *testing.T, tc testCase) {
+		t.Helper()
+		cfg, err := Parse([]byte(`
+default_profile: p
+profiles:
+  p:
+    http:
+      - name: api
+        hosts: [api.example.com]
+        rules:
+          - `+tc.rule+`
+`), "/tmp/config.yaml")
+		if tc.wantErr != "" {
+			require.ErrorContains(t, err, tc.wantErr)
+			return
+		}
+		require.NoError(t, err)
+		require.NotNil(t, cfg)
+	}
+
+	t.Run("retry on ask", func(t *testing.T) { tester(t, testCase{rule: "{action: ask, unwatched: retry}"}) })
+	t.Run("wait on ask", func(t *testing.T) { tester(t, testCase{rule: "{action: ask, unwatched: wait}"}) })
+	t.Run("unknown value", func(t *testing.T) {
+		tester(t, testCase{rule: "{action: ask, unwatched: later}", wantErr: `unwatched must be wait or retry, got "later"`})
+	})
+	t.Run("not on allow", func(t *testing.T) {
+		tester(t, testCase{rule: "{action: allow, unwatched: retry}", wantErr: "unwatched applies only to action ask"})
+	})
+}

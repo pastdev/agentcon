@@ -171,3 +171,23 @@ func TestRunTerminalPrompter(t *testing.T) {
 			wantOut: []string{"answered"}, hideOut: []string{"from-cli"}})
 	})
 }
+
+// TestTerminalPrompterWatches checks that an interactive serve counts as a
+// watcher only while its prompter runs.
+func TestTerminalPrompterWatches(t *testing.T) {
+	d := newTestDaemon(t)
+	r, w := io.Pipe()
+	tty := &fakeTerminal{PipeReader: r}
+	assert.False(t, d.watchers.present())
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		d.RunTerminalPrompter(ctx, tty, io.Discard)
+	}()
+	require.Eventually(t, d.watchers.present, 2*time.Second, time.Millisecond)
+	cancel()
+	_ = w.Close()
+	<-done
+	assert.False(t, d.watchers.present(), "a stopped prompter no longer watches")
+}

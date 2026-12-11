@@ -20,6 +20,10 @@ type Terminal = prompter.Terminal
 // terminal is restored between prompts, so Ctrl-C otherwise stops the
 // process as usual, and it is restored before this returns.
 func (d *Daemon) RunTerminalPrompter(ctx context.Context, in Terminal, out io.Writer) {
+	// The terminal shows prompts as they arrive, so it counts as a watcher
+	// for as long as it runs.
+	release := d.watchers.addLocal()
+	defer release()
 	sub, cancel := d.Prompts.Subscribe()
 	defer cancel()
 	ctx, stop := context.WithCancel(ctx)
