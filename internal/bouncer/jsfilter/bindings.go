@@ -58,6 +58,7 @@ func (i *instance) installHost() error {
 				timeout = parseTTL(t)
 			}
 		}
+		unwatched := i.unwatchedOpt(call.Argument(1), "ask")
 		req := i.cur
 		env := i.f.opts.Env
 		if req == nil || env.Approver == nil {
@@ -71,8 +72,12 @@ func (i *instance) installHost() error {
 			defer cancel()
 		}
 		i.wd.pause()
-		ok, err := env.Approver.Ask(ctx, chain.AskRequest{Session: req.Session, Filter: i.f.name, Prompt: prompt, Key: key, Request: req.Describe(), Origin: req.Subrequest.Origin()})
+		ok, err := env.Approver.Ask(ctx, chain.AskRequest{Session: req.Session, Filter: i.f.name, Prompt: prompt, Key: key, Request: req.Describe(), Origin: req.Subrequest.Origin(),
+			Unwatched: req.Unwatched(unwatched), Await: req.AwaitApproval})
 		i.wd.resume()
+		if errors.Is(err, chain.ErrApprovalRequired) {
+			return i.requireApproval(chain.ApprovalRequired(i.f.name, prompt, nil))
+		}
 		if err != nil {
 			i.log(zerolog.WarnLevel, "ask() failed: "+err.Error(), nil)
 		}
@@ -95,6 +100,7 @@ func (i *instance) installHost() error {
 				timeout = parseTTL(t)
 			}
 		}
+		unwatched := i.unwatchedOpt(call.Argument(3), "requestClaim")
 		// Invalid claims throw before anything else, even without a
 		// requester, so filter mistakes show up in tests.
 		err := claims.Valid(typ, value)
@@ -117,11 +123,20 @@ func (i *instance) installHost() error {
 			defer cancel()
 		}
 		i.wd.pause()
+		claim := claims.Claim{Type: typ, Value: value}
 		ok, err := requester.RequestClaim(ctx, chain.ClaimRequest{
 			Session: req.Session, Filter: i.f.name, Prompt: prompt,
-			Claim: claims.Claim{Type: typ, Value: value}, Request: req.Describe(), Origin: req.Subrequest.Origin(),
+			Claim: claim, Request: req.Describe(), Origin: req.Subrequest.Origin(),
+			Unwatched: req.Unwatched(unwatched), Await: req.AwaitApproval,
 		})
 		i.wd.resume()
+		if errors.Is(err, chain.ErrApprovalRequired) {
+			msg := prompt
+			if msg == "" {
+				msg = "Add claim " + typ + "=" + value + "?"
+			}
+			return i.requireApproval(chain.ApprovalRequired(i.f.name, msg, &claim))
+		}
 		if errors.Is(err, chain.ErrClaimRejected) {
 			panic(vm.NewTypeError("requestClaim: " + err.Error()))
 		}

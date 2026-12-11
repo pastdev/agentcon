@@ -222,11 +222,21 @@ declare module "bouncer" {
   export function respond(status: number, body?: string | Uint8Array | object, headers?: Record<string, string>): Decision;
 
   /**
+   * What a prompt does while no operator watches for prompts. "wait", the
+   * default, prompts and waits. "retry" ends the request at once with a 428
+   * approval-required problem, unless the request sent
+   * X-Bouncer-Await-Approval: 1. An HTTP request only: SSH always waits.
+   */
+  export type Unwatched = "wait" | "retry";
+
+  /**
    * Ask the human. Resolves true if approved. Times out (denying) after the
    * configured approval timeout. `key` groups identical decisions so
    * "allow for this session" applies to them; it defaults to the prompt.
+   * With `unwatched: "retry"` and nobody watching, the request ends with an
+   * approval-required denial, and this never resolves.
    */
-  export function ask(prompt: string, opts?: { key?: string; timeout?: string | number }): Promise<boolean>;
+  export function ask(prompt: string, opts?: { key?: string; timeout?: string | number; unwatched?: Unwatched }): Promise<boolean>;
 
   /**
    * Ask the human to add a claim to this session. Resolves true at once,
@@ -245,8 +255,9 @@ declare module "bouncer" {
    * waiting on an answer. Identical concurrent
    * requests in a session share one prompt. The shared anonymous session
    * never gains claims: "for this session" counts as once there.
+   * `unwatched` works as in ask().
    */
-  export function requestClaim(type: string, value: string, prompt: string, opts?: { timeout?: string | number }): Promise<boolean>;
+  export function requestClaim(type: string, value: string, prompt: string, opts?: { timeout?: string | number; unwatched?: Unwatched }): Promise<boolean>;
 
   export interface SubrequestInit {
     /** Absolute http or https URL. URL-encode values taken from the request. */

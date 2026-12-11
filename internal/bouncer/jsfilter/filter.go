@@ -175,6 +175,9 @@ type instance struct {
 	objectFreeze goja.Callable
 	wd           watchdog
 	broken       bool
+	// approval is the approval-required denial that ended the current
+	// request through an interrupt, or nil.
+	approval *chain.Response
 
 	// cur is the request being handled; host functions consult it.
 	cur *chain.Request
@@ -247,6 +250,7 @@ func (i *instance) run(req *chain.Request, next chain.Handler) (resp *chain.Resp
 	i.cur = req
 	i.gen++
 	i.placeholders = map[string]string{}
+	i.approval = nil
 	i.vm.ClearInterrupt()
 	i.wd.start(i.f.opts.Timeout)
 	defer func() {
@@ -255,10 +259,17 @@ func (i *instance) run(req *chain.Request, next chain.Handler) (resp *chain.Resp
 		i.cur = nil
 		i.placeholders = nil
 		var ie *goja.InterruptedError
-		if errors.As(err, &ie) {
+		switch {
+		case errors.As(err, &ie) && ie.Value() == approvalInterrupt && i.approval != nil:
+			// An interrupted VM may hold half-run state, so it is
+			// replaced, as after a timeout.
+			i.broken = true
+			resp, err = i.approval, nil
+		case errors.As(err, &ie):
 			i.broken = true
 			err = fmt.Errorf("exceeded %s CPU budget", i.f.opts.Timeout)
 		}
+		i.approval = nil
 	}()
 
 	jsReq := i.wrapRequest(req)

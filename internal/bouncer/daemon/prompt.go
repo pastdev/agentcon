@@ -19,14 +19,21 @@ type Terminal = prompter.Terminal
 // echoed here (never for a secret), Enter answers, and Ctrl-C declines. The
 // terminal is restored between prompts, so Ctrl-C otherwise stops the
 // process as usual, and it is restored before this returns.
-func (d *Daemon) RunTerminalPrompter(ctx context.Context, in Terminal, out io.Writer) {
+func (d *Daemon) RunTerminalPrompter(ctx context.Context, in Terminal, out io.Writer, style prompter.Style) {
+	// The terminal shows prompts as they arrive, so it counts as a watcher
+	// for as long as it runs.
+	release := d.watchers.addLocal()
+	defer release()
 	sub, cancel := d.Prompts.Subscribe()
 	defer cancel()
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	events := make(chan prompter.Event)
 	go forwardPrompts(ctx, d.Prompts.List(), sub, events)
-	_ = prompter.Run(ctx, in, out, events, brokerSettler{d.Prompts}, prompter.Options{})
+	// The terminal also carries the daemon's log, so it never sets the
+	// title or rings the bell.
+	style.Watch = false
+	_ = prompter.Run(ctx, in, out, events, brokerSettler{d.Prompts}, prompter.Options{Style: style})
 }
 
 // forwardPrompts sends the prompts listed after subscribing, then broker

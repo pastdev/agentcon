@@ -44,9 +44,11 @@ type claimWait struct {
 // Claims raises claim prompts on a broker and records approved claims in a
 // store. It implements chain.ClaimRequester.
 type Claims struct {
-	b     *prompt.Broker
-	store ClaimStore
-	mu    sync.Mutex
+	b *prompt.Broker
+	// Watched works as in Manager.
+	Watched func() bool
+	store   ClaimStore
+	mu      sync.Mutex
 	// byJoin shares one prompt among identical concurrent requests: same
 	// session instance, type, and value.
 	byJoin map[string]*claimWait
@@ -116,6 +118,10 @@ func (c *Claims) RequestClaim(ctx context.Context, r chain.ClaimRequest) (bool, 
 	if err != nil {
 		c.mu.Unlock()
 		return false, fmt.Errorf("%w: %w", chain.ErrClaimRejected, err)
+	}
+	if !shouldPrompt(c.Watched, r.Unwatched, r.Await) {
+		c.mu.Unlock()
+		return false, chain.ErrApprovalRequired
 	}
 	claim := r.Claim
 	t := c.b.Raise(prompt.Question{

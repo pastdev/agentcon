@@ -108,14 +108,21 @@ type Step struct {
 	// session does not already satisfy: session, once, deny, or timeout.
 	// Unset means deny.
 	ClaimAnswer string `yaml:"claim_answer"`
+	// Watcher is whether an operator watches for prompts during the step.
+	// Unset means true. With false, an ask() or requestClaim() that opted
+	// into unwatched: retry fails fast unless the request sends the await
+	// header.
+	Watcher *bool `yaml:"watcher"`
 
-	Expect               string            `yaml:"expect"` // allow or deny
-	ExpectReason         string            `yaml:"expect_reason"`
-	ExpectStatus         int               `yaml:"expect_status"`
-	ExpectBodyContains   []string          `yaml:"expect_body_contains"`
-	ExpectBodyExcludes   []string          `yaml:"expect_body_excludes"`
-	ExpectAsked          *bool             `yaml:"expect_asked"`
-	ExpectUpstreamHeader map[string]string `yaml:"expect_upstream_header"`
+	Expect             string   `yaml:"expect"` // allow or deny
+	ExpectReason       string   `yaml:"expect_reason"`
+	ExpectStatus       int      `yaml:"expect_status"`
+	ExpectBodyContains []string `yaml:"expect_body_contains"`
+	ExpectBodyExcludes []string `yaml:"expect_body_excludes"`
+	ExpectAsked        *bool    `yaml:"expect_asked"`
+	// ExpectUpstreamHeader maps a header to its value at the upstream.
+	// null asserts the header is absent.
+	ExpectUpstreamHeader map[string]*string `yaml:"expect_upstream_header"`
 	// ExpectCredentials lists the credentials the request reached the
 	// upstream with, compared as a set. [] means unauthenticated. Leftover
 	// paths under unmatched: tunnel carry none.
@@ -411,8 +418,9 @@ func runCase(spec *Spec, c *Case, filterPath, policyPath string) (Result, error)
 
 	for i := range c.Steps {
 		s := &c.Steps[i]
-		approver.answer, approver.asked = s.Approve != nil && *s.Approve, false
-		claimer.answer, claimer.requested = s.ClaimAnswer, nil
+		watched := s.Watcher == nil || *s.Watcher
+		approver.answer, approver.asked, approver.watched = s.Approve != nil && *s.Approve, false, watched
+		claimer.answer, claimer.requested, claimer.watched = s.ClaimAnswer, nil, watched
 		subs.reset(s.Subrequests)
 		msg, err := runStep(s, httpChain, sshChain, profile, approver, claimer)
 		if err != nil {
@@ -572,7 +580,7 @@ func runStep(c *Step, httpChain, sshChain chainFunc, profile string, ap *scripte
 		}
 		req = &chain.Request{Ctx: context.Background(), Transport: chain.TransportHTTP, Session: sess, Profile: profile,
 			Service: tgt.service, Method: method, URL: u, Header: h, Body: chain.BytesBody(body),
-			SignerRequest: tgt.signer != nil}
+			SignerRequest: tgt.signer != nil, AwaitApproval: chain.TakeAwait(h)}
 		err = chain.CheckMethod(method)
 		if err == nil {
 			err = chain.CheckPath(u.Path)
@@ -659,13 +667,21 @@ func check(c *Step, resp *chain.Response, ap *scriptedApprover, cl *scriptedClai
 	if c.ExpectAsked != nil && *c.ExpectAsked != ap.asked {
 		problems = append(problems, fmt.Sprintf("expected asked=%v, got %v", *c.ExpectAsked, ap.asked))
 	}
-	for k, v := range c.ExpectUpstreamHeader {
-		if upstreamHeader == nil || upstreamHeader.Get(k) != v {
-			got := ""
-			if upstreamHeader != nil {
-				got = upstreamHeader.Get(k)
+	for _, k := range slices.Sorted(maps.Keys(c.ExpectUpstreamHeader)) {
+		v := c.ExpectUpstreamHeader[k]
+		var got []string
+		if upstreamHeader != nil {
+			got = upstreamHeader.Values(k)
+		}
+		switch {
+		case v == nil && len(got) > 0:
+			problems = append(problems, fmt.Sprintf("expected no upstream header %s, got %q", k, got[0]))
+		case v != nil && (len(got) == 0 || got[0] != *v):
+			first := ""
+			if len(got) > 0 {
+				first = got[0]
 			}
-			problems = append(problems, fmt.Sprintf("expected upstream header %s=%q, got %q", k, v, got))
+			problems = append(problems, fmt.Sprintf("expected upstream header %s=%q, got %q", k, *v, first))
 		}
 	}
 	problems = append(problems, checkClaims(c, cl)...)
@@ -722,11 +738,21 @@ func buildPush(refs []PushRef) []byte {
 }
 
 type scriptedApprover struct {
-	answer bool
-	asked  bool
+	answer  bool
+	asked   bool
+	watched bool
 }
 
-func (a *scriptedApprover) Ask(context.Context, chain.AskRequest) (bool, error) {
+// unwatchedFails reports whether an opted-in request fails fast, as the
+// daemon decides with nobody watching.
+func unwatchedFails(watched bool, unwatched string, await bool) bool {
+	return !watched && unwatched == chain.UnwatchedRetry && !await
+}
+
+func (a *scriptedApprover) Ask(_ context.Context, r chain.AskRequest) (bool, error) {
+	if unwatchedFails(a.watched, r.Unwatched, r.Await) {
+		return false, chain.ErrApprovalRequired
+	}
 	a.asked = true
 	return a.answer, nil
 }
@@ -864,6 +890,7 @@ type scriptedClaims struct {
 	set       claims.Set
 	answer    string
 	requested []claims.Claim
+	watched   bool
 }
 
 func (s *scriptedClaims) RequestClaim(_ context.Context, r chain.ClaimRequest) (bool, error) {
@@ -873,6 +900,9 @@ func (s *scriptedClaims) RequestClaim(_ context.Context, r chain.ClaimRequest) (
 	err := s.set.Check(r.Claim.Type, r.Claim.Value)
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", chain.ErrClaimRejected, err)
+	}
+	if unwatchedFails(s.watched, r.Unwatched, r.Await) {
+		return false, chain.ErrApprovalRequired
 	}
 	s.requested = append(s.requested, r.Claim)
 	switch s.answer {

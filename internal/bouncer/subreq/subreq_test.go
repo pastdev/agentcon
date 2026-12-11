@@ -3,6 +3,7 @@ package subreq
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -181,6 +182,161 @@ func TestDo(t *testing.T) {
 		}
 	}
 
+	for _, await := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a subrequest takes its parent's await=%v and strips the header", await), func(t *testing.T) {
+			var sawReq *chain.Request
+			e := newEnv(config.UnmatchedDeny, filterFunc(func(req *chain.Request, next chain.Handler) (*chain.Response, error) {
+				sawReq = req
+				return next(req)
+			}))
+			p := parent(0)
+			p.AwaitApproval = await
+			tester(t, testCase{
+				env:    e,
+				parent: p,
+				// A filter cannot opt in for its parent.
+				spec:   chain.SubrequestSpec{URL: "https://api.github.com/repos/o/r", Header: http.Header{chain.AwaitHeader: {"1"}}},
+				status: http.StatusOK,
+				auditN: 1,
+			})
+			require.NotNil(t, sawReq)
+			assert.Equal(t, await, sawReq.AwaitApproval)
+			assert.Empty(t, sawReq.Header.Values(chain.AwaitHeader), "filters never see the header")
+			require.Len(t, e.seen, 1)
+			assert.Empty(t, e.seen[0].header.Values(chain.AwaitHeader), "the upstream never sees the header")
+		})
+	}
+	t.Run("a subrequest waits when its parent must", func(t *testing.T) {
+		type parentCase struct {
+			name string
+			make func() *chain.Request
+			want bool
+		}
+		committed := parent(0)
+		committed.Forwarded()
+		ssh := &chain.Request{Ctx: context.Background(), Transport: chain.TransportSSH, Session: parent(0).Session,
+			SSH: &chain.SSHInfo{Host: "github.com", Kind: "git", Command: "git-receive-pack 'o/r.git'"}}
+		for _, pc := range []parentCase{
+			{"plain http", func() *chain.Request { return parent(0) }, false},
+			{"ssh", func() *chain.Request { return ssh }, true},
+			{"committed http", func() *chain.Request { return committed }, true},
+		} {
+			var sawReq *chain.Request
+			e := newEnv(config.UnmatchedDeny, filterFunc(func(req *chain.Request, next chain.Handler) (*chain.Response, error) {
+				sawReq = req
+				return next(req)
+			}))
+			_, _, err := e.router.Do(pc.make(), chain.SubrequestCaller{Filter: "probe"}, chain.SubrequestSpec{URL: "https://api.github.com/repos/o/r"})
+			require.NoError(t, err, pc.name)
+			require.NotNil(t, sawReq, pc.name)
+			assert.Equal(t, pc.want, sawReq.AwaitApproval, pc.name)
+			assert.Equal(t, pc.want, sawReq.MustWait(), pc.name)
+			// The flag carries one level further down.
+			var grandchild *chain.Request
+			e2 := newEnv(config.UnmatchedDeny, filterFunc(func(req *chain.Request, next chain.Handler) (*chain.Response, error) {
+				grandchild = req
+				return next(req)
+			}))
+			_, _, err = e2.router.Do(sawReq, chain.SubrequestCaller{Filter: "probe"}, chain.SubrequestSpec{URL: "https://api.github.com/repos/o/r"})
+			require.NoError(t, err, pc.name)
+			assert.Equal(t, pc.want, grandchild.AwaitApproval, pc.name+" grandchild")
+		}
+	})
+	t.Run("a write two levels down commits every ancestor", func(t *testing.T) {
+		// original -> GET subrequest -> a filter on it sends a POST.
+		var e *env
+		var mid *chain.Request
+		nested := filterFunc(func(req *chain.Request, next chain.Handler) (*chain.Response, error) {
+			if req.Method == http.MethodGet && req.Subrequest != nil && req.Subrequest.Depth == 1 {
+				mid = req
+				resp, _, err := e.router.Do(req, chain.SubrequestCaller{Filter: "inner"},
+					chain.SubrequestSpec{URL: "https://api.github.com/repos/o/r/issues", Method: http.MethodPost})
+				if err != nil {
+					return nil, err
+				}
+				closeBody(resp)
+			}
+			return next(req)
+		})
+		e = newEnv(config.UnmatchedDeny, nested)
+		original := parent(0)
+		original.Method = http.MethodGet
+		_, _, err := e.router.Do(original, chain.SubrequestCaller{Filter: "outer"}, chain.SubrequestSpec{URL: "https://api.github.com/repos/o/r"})
+		require.NoError(t, err)
+		require.NotNil(t, mid)
+		var posted bool
+		for _, s := range e.seen {
+			posted = posted || s.method == http.MethodPost
+		}
+		require.True(t, posted, "the POST reached the upstream")
+		assert.Equal(t, chain.UnwatchedWait, original.Unwatched(chain.UnwatchedRetry), "the original request must not invite a retry")
+		assert.Equal(t, chain.UnwatchedWait, mid.Unwatched(chain.UnwatchedRetry), "nor the GET between them")
+	})
+	t.Run("a redirect after a forwarded write waits", func(t *testing.T) {
+		// POST -> 303 -> GET, with a check on each hop.
+		type hop struct {
+			method string
+			wait   bool
+		}
+		var hops []hop
+		record := filterFunc(func(req *chain.Request, next chain.Handler) (*chain.Response, error) {
+			hops = append(hops, hop{req.Method, req.AwaitApproval})
+			return next(req)
+		})
+		e := newEnv(config.UnmatchedDeny, record)
+		e.answers["https://api.github.com/repos/o/r/merge"] = answer{status: http.StatusSeeOther, location: "https://api.github.com/repos/o/r/result"}
+		p := parent(0)
+		p.Method = http.MethodGet
+		resp, _, err := e.router.Do(p, chain.SubrequestCaller{Filter: "probe"}, chain.SubrequestSpec{URL: "https://api.github.com/repos/o/r/merge", Method: http.MethodPost})
+		require.NoError(t, err)
+		closeBody(resp)
+		assert.Equal(t, []hop{{http.MethodPost, false}, {http.MethodGet, true}}, hops,
+			"the first write may fail fast, and the hop after it must wait")
+		assert.True(t, p.MustWait())
+	})
+	t.Run("a write that fails fast before forwarding commits nothing", func(t *testing.T) {
+		refuse := filterFunc(func(*chain.Request, chain.Handler) (*chain.Response, error) {
+			return chain.ApprovalRequired("f", "Merge?", nil), nil
+		})
+		e := newEnv(config.UnmatchedDeny, refuse)
+		p := parent(0)
+		p.Method = http.MethodGet
+		resp, _, err := e.router.Do(p, chain.SubrequestCaller{Filter: "probe"}, chain.SubrequestSpec{URL: "https://api.github.com/repos/o/r", Method: http.MethodPost})
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusPreconditionRequired, resp.Status)
+		assert.Equal(t, chain.UnwatchedRetry, p.Unwatched(chain.UnwatchedRetry))
+	})
+	t.Run("a tunneled write commits its parent", func(t *testing.T) {
+		e := newEnv(config.UnmatchedTunnel)
+		p := parent(0)
+		p.Method = http.MethodGet
+		_, _, err := e.router.Do(p, chain.SubrequestCaller{Filter: "probe"}, chain.SubrequestSpec{URL: "https://example.com/hook", Method: http.MethodPost})
+		require.NoError(t, err)
+		require.Len(t, e.seen, 1)
+		assert.Equal(t, "tunnel", e.seen[0].via)
+		assert.Equal(t, chain.UnwatchedWait, p.Unwatched(chain.UnwatchedRetry))
+	})
+	t.Run("the first write subrequest can still fail fast", func(t *testing.T) {
+		var sawReq *chain.Request
+		e := newEnv(config.UnmatchedDeny, filterFunc(func(req *chain.Request, next chain.Handler) (*chain.Response, error) {
+			sawReq = req
+			return next(req)
+		}))
+		p := parent(0)
+		_, _, err := e.router.Do(p, chain.SubrequestCaller{Filter: "probe"}, chain.SubrequestSpec{URL: "https://api.github.com/repos/o/r", Method: http.MethodPost})
+		require.NoError(t, err)
+		assert.False(t, sawReq.AwaitApproval, "nothing was sent when the child prompts")
+		assert.True(t, p.MustWait(), "the parent waits after sending it")
+	})
+	for method, want := range map[string]string{http.MethodGet: chain.UnwatchedRetry, http.MethodPost: chain.UnwatchedWait} {
+		t.Run("a "+method+" subrequest commits its parent when it would repeat a write", func(t *testing.T) {
+			e := newEnv(config.UnmatchedDeny)
+			p := parent(0)
+			tester(t, testCase{env: e, parent: p, spec: chain.SubrequestSpec{URL: "https://api.github.com/repos/o/r", Method: method},
+				status: http.StatusOK, auditN: 1})
+			assert.Equal(t, want, p.Unwatched(chain.UnwatchedRetry))
+		})
+	}
 	t.Run("an intercepted host runs the service chain", func(t *testing.T) {
 		var sawReq *chain.Request
 		e := newEnv(config.UnmatchedDeny, filterFunc(func(req *chain.Request, next chain.Handler) (*chain.Response, error) {

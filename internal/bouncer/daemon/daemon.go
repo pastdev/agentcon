@@ -76,6 +76,7 @@ type Daemon struct {
 	Approvals *approval.Manager
 	Prompts   *prompt.Broker
 	claims    *approval.Claims
+	watchers  *watchers
 	creds     *creds.Store
 	signer    *signer.OpenPGP
 	kv        *kv.Store
@@ -184,8 +185,11 @@ func New(opts Options) (*Daemon, error) {
 		return nil, err
 	}
 	d.Prompts = prompt.NewBroker(cfg.Prompts.TimeoutOrDefault())
+	d.watchers = newWatchers()
 	d.Approvals = approval.NewManager(d.Prompts)
+	d.Approvals.Watched = d.watchers.present
 	d.claims = approval.NewClaims(d.Prompts, d)
+	d.claims.Watched = d.watchers.present
 	creds.ConfigureBitwarden(opts.StateDir, component(opts.Log, "bitwarden"), d.Prompts)
 	d.creds = creds.NewStore(cfg.Credentials)
 	d.creds.SetProvided(opts.Provided)

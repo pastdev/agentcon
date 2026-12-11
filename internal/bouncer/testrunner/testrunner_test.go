@@ -16,7 +16,7 @@ import (
 func writeSpec(t *testing.T, spec string) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, name := range []string{"counter.ts", "claims.ts", "lookup.ts", "problem.ts", "policy.yaml"} {
+	for _, name := range []string{"counter.ts", "claims.ts", "lookup.ts", "problem.ts", "unwatched.ts", "policy.yaml"} {
 		data, err := os.ReadFile(filepath.Join("testdata", name)) //nolint:gosec // fixed testdata name
 		require.NoError(t, err)
 		err = os.WriteFile(filepath.Join(dir, name), data, 0o600) //nolint:gosec // test fixture under TempDir
@@ -826,6 +826,84 @@ func TestRunFileProblem(t *testing.T) {
 		tester(t, testCase{wantErr: "denied_by is not checked here", step: `
       - request: {url: "https://example.com/approval"}
         expect_problem: {extensions: {denied_by: x}}
+`})
+	})
+}
+
+func TestRunFileUnwatched(t *testing.T) {
+	type testCase struct {
+		step    string
+		passed  bool
+		message string
+	}
+	tester := func(t *testing.T, tc testCase) {
+		t.Helper()
+		path := writeSpec(t, "filter: unwatched.ts\ncases:\n  - steps:\n"+tc.step)
+		results, err := RunFile(path, Options{})
+		require.NoError(t, err)
+		require.Len(t, results, 1)
+		assert.Equal(t, tc.passed, results[0].Passed, results[0].Message)
+		assert.Contains(t, results[0].Message, tc.message)
+	}
+
+	t.Run("fails fast with nobody watching", func(t *testing.T) {
+		tester(t, testCase{passed: true, step: `
+      - request: {method: PUT, url: "https://example.com/merge"}
+        watcher: false
+        approve: true
+        expect: deny
+        expect_status: 428
+        expect_asked: false
+        expect_reason: "Merge it? No operator is watching"
+        expect_problem:
+          type: https://github.com/pastdev/agentcon/blob/master/docs/bouncer.md#approval-required
+          title: Operator approval required
+          extensions: {retry_header: X-Bouncer-Await-Approval, retry_value: "1", prompt_kind: confirm, prompt: "Merge it?"}
+`})
+	})
+	t.Run("a retry with the header waits and strips it", func(t *testing.T) {
+		tester(t, testCase{passed: true, step: `
+      - request: {method: PUT, url: "https://example.com/merge", headers: {X-Bouncer-Await-Approval: "1"}}
+        watcher: false
+        approve: true
+        expect: allow
+        expect_asked: true
+        expect_upstream_header: {X-Bouncer-Await-Approval: null}
+`})
+	})
+	t.Run("a watcher prompts on the first attempt", func(t *testing.T) {
+		tester(t, testCase{passed: true, step: `
+      - request: {method: PUT, url: "https://example.com/merge"}
+        approve: true
+        expect: allow
+        expect_asked: true
+`})
+	})
+	t.Run("a call that did not opt in still prompts", func(t *testing.T) {
+		tester(t, testCase{passed: true, step: `
+      - request: {url: "https://example.com/plain"}
+        watcher: false
+        approve: true
+        expect: allow
+        expect_asked: true
+`})
+	})
+	t.Run("a claim fails fast", func(t *testing.T) {
+		tester(t, testCase{passed: true, step: `
+      - request: {url: "https://example.com/claim"}
+        watcher: false
+        claim_answer: session
+        expect: deny
+        expect_status: 428
+        expect_claim_requested: false
+        expect_claims: {}
+        expect_problem: {extensions: {prompt_kind: claim, claim: {type: repository, value: g/p}}}
+`})
+	})
+	t.Run("an absent header assertion fails when present", func(t *testing.T) {
+		tester(t, testCase{message: `expected no upstream header X-Other, got "x"`, step: `
+      - request: {url: "https://example.com/other", headers: {X-Other: x}}
+        expect_upstream_header: {X-Other: null}
 `})
 	})
 }

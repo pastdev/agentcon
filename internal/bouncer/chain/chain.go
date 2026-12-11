@@ -40,6 +40,11 @@ type AskRequest struct {
 	// Origin says where a subrequest came from. It is empty for an agent
 	// request.
 	Origin string
+	// Unwatched is UnwatchedRetry when the caller opted into failing fast
+	// while nobody watches for prompts, and UnwatchedWait otherwise.
+	Unwatched string
+	// Await is set when the request asked to wait anyway.
+	Await bool
 }
 
 // ErrClaimRejected marks a claim request that is invalid or would exceed a
@@ -57,6 +62,9 @@ type ClaimRequest struct {
 	// Origin says where a subrequest came from. It is empty for an agent
 	// request.
 	Origin string
+	// Unwatched and Await work as in AskRequest.
+	Unwatched string
+	Await     bool
 }
 
 // ClaimRequester adds claims to sessions with a human's approval.
@@ -91,7 +99,12 @@ type Env struct {
 // Build composes filters around terminal. A filter error or panic fails
 // closed: the request is denied, attributed to the failing filter.
 func Build(filters []Filter, terminal Handler) Handler {
-	h := terminal
+	// A request that reaches the terminal is forwarded, so from then on a
+	// retry could repeat a write.
+	h := func(req *Request) (*Response, error) {
+		req.Forwarded()
+		return terminal(req)
+	}
 	for i := len(filters) - 1; i >= 0; i-- {
 		f, next := filters[i], h
 		h = func(req *Request) (resp *Response, err error) {

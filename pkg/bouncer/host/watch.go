@@ -2,6 +2,8 @@ package host
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -48,9 +50,16 @@ type PendingAnswerer interface {
 // PromptClient is the part of the management API that Watch uses.
 // *mgmt.Client implements it.
 type PromptClient interface {
-	Prompts(ctx context.Context) ([]prompt.Pending, error)
+	// WatchPrompts lists pending prompts and refreshes the watcher lease
+	// for id, so opted-in requests prompt instead of failing fast.
+	WatchPrompts(ctx context.Context, id string) ([]prompt.Pending, error)
+	// ReleaseWatcher ends the lease for id.
+	ReleaseWatcher(ctx context.Context, id string) error
 	PendingAnswerer
 }
+
+// releaseTimeout bounds the lease release when Watch stops.
+const releaseTimeout = 2 * time.Second
 
 // WatchOptions configure Watch.
 type WatchOptions struct {
@@ -64,6 +73,8 @@ type WatchOptions struct {
 	// terminal, which is in raw mode while Watch runs.
 	Connect func(ctx context.Context) (PromptClient, error)
 	// Interval is how often Watch polls. Zero means DefaultWatchInterval.
+	// It may be at most half of mgmt.WatcherLease, since each poll renews
+	// the watcher lease.
 	Interval time.Duration
 }
 
@@ -83,10 +94,13 @@ func Watch(ctx context.Context, o WatchOptions) error {
 	if o.In == nil || !term.IsTerminal(int(o.In.Fd())) {
 		return ErrNotTerminal
 	}
-	return watch(ctx, term.New(int(o.In.Fd())), o, watchClock{now: time.Now, reconnectFirst: time.Second, reconnectMax: 30 * time.Second})
+	// The style comes from the output, which is where Windows keeps the
+	// console width and where ANSI support has to be switched on.
+	style := prompter.StyleFor(o.Out, true)
+	return watch(ctx, term.New(int(o.In.Fd())), o, watchClock{now: time.Now, reconnectFirst: time.Second, reconnectMax: 30 * time.Second}, style)
 }
 
-func watch(ctx context.Context, tty prompter.Terminal, o WatchOptions, clock watchClock) error {
+func watch(ctx context.Context, tty prompter.Terminal, o WatchOptions, clock watchClock, style prompter.Style) error {
 	out := o.Out
 	if out == nil {
 		out = io.Discard
@@ -95,15 +109,22 @@ func watch(ctx context.Context, tty prompter.Terminal, o WatchOptions, clock wat
 	if interval == 0 {
 		interval = DefaultWatchInterval
 	}
+	// Each poll renews the lease, so a slower poll would let it lapse
+	// while the watcher is open.
+	if interval > mgmt.WatcherLease/2 {
+		return fmt.Errorf("watch interval %s is longer than half the %s watcher lease", interval, mgmt.WatcherLease)
+	}
 	c, err := o.Connect(ctx)
 	if err != nil {
 		return fmt.Errorf("connect bouncer: %w", err)
 	}
-	first, err := list(ctx, c)
+	id := newWatcherID()
+	first, err := list(ctx, c, id)
 	if err != nil {
 		return err
 	}
 	w := &watcher{
+		id:       id,
 		connect:  o.Connect,
 		interval: interval,
 		clock:    clock,
@@ -121,9 +142,11 @@ func watch(ctx context.Context, tty prompter.Terminal, o WatchOptions, clock wat
 		ExitOnInterrupt: true,
 		ReportUnshown:   true,
 		Now:             clock.now,
+		Style:           style,
 	})
 	cancel()
 	wg.Wait()
+	w.release(ctx)
 	if err != nil {
 		return fmt.Errorf("watch prompts: %w", err)
 	}
@@ -133,6 +156,8 @@ func watch(ctx context.Context, tty prompter.Terminal, o WatchOptions, clock wat
 
 // watcher polls for prompts and settles them for prompter.Run.
 type watcher struct {
+	// id names this watcher's lease. It is the same across reconnects.
+	id       string
 	connect  func(ctx context.Context) (PromptClient, error)
 	interval time.Duration
 	clock    watchClock
@@ -180,11 +205,33 @@ func (w *watcher) poll(ctx context.Context, first []prompt.Pending) {
 	}
 }
 
-// list fetches the pending prompts from c.
-func list(ctx context.Context, c PromptClient) ([]prompt.Pending, error) {
+// newWatcherID returns a random lease id. It only tells watchers apart.
+func newWatcherID() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// release ends the lease at once, so new requests stop prompting without
+// waiting for it to lapse. A failure is ignored, since the lease lapses
+// anyway.
+func (w *watcher) release(ctx context.Context) {
+	w.mu.Lock()
+	c := w.client
+	w.mu.Unlock()
+	if c == nil {
+		return
+	}
+	callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+	defer cancel()
+	_ = c.ReleaseWatcher(callCtx, w.id)
+}
+
+// list fetches the pending prompts from c, refreshing the lease for id.
+func list(ctx context.Context, c PromptClient, id string) ([]prompt.Pending, error) {
 	callCtx, cancel := context.WithTimeout(ctx, watchCallTimeout)
 	defer cancel()
-	l, err := c.Prompts(callCtx)
+	l, err := c.WatchPrompts(callCtx, id)
 	if err != nil {
 		return nil, fmt.Errorf("list prompts: %w", err)
 	}
@@ -196,7 +243,7 @@ func (w *watcher) sync(ctx context.Context) error {
 	w.mu.Lock()
 	c := w.client
 	w.mu.Unlock()
-	l, err := list(ctx, c)
+	l, err := list(ctx, c, w.id)
 	if err != nil {
 		return err
 	}

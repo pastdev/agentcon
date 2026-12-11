@@ -170,8 +170,9 @@ export default defineFilter({
 	}
 	call := chain.ClaimRequest{
 		Filter: "f", Prompt: "create issues in g/p?",
-		Claim:   claims.Claim{Type: "repository", Value: "gitlab.example.com/g/p"},
-		Request: "POST gitlab.example.com/api/v4/projects/g%2Fp/issues",
+		Claim:     claims.Claim{Type: "repository", Value: "gitlab.example.com/g/p"},
+		Request:   "POST gitlab.example.com/api/v4/projects/g%2Fp/issues",
+		Unwatched: chain.UnwatchedWait,
 	}
 
 	t.Run("resolves the operator's answer", func(t *testing.T) {

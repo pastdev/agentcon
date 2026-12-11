@@ -1,6 +1,7 @@
 package chain
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 
@@ -76,10 +77,10 @@ func (r *Rules) Handle(req *Request, next Handler) (*Response, error) {
 			return nil, fmt.Errorf("rules[%d]: %w", i, err)
 		}
 		if ok {
-			return r.act(req, next, i, rule.Action, fmt.Sprintf("%s rules[%d]", r.name, i), rule.Reason, rule.Prompt)
+			return r.act(req, next, i, rule.Action, fmt.Sprintf("%s rules[%d]", r.name, i), rule.Reason, rule.Prompt, rule.Unwatched)
 		}
 	}
-	return r.act(req, next, -1, r.def, r.name+" default", "", "")
+	return r.act(req, next, -1, r.def, r.name+" default", "", "", "")
 }
 
 func (r *Rules) wrap(i int, next Handler) Handler {
@@ -89,7 +90,7 @@ func (r *Rules) wrap(i int, next Handler) Handler {
 	return Build(r.ruleFilters[i], next)
 }
 
-func (r *Rules) act(req *Request, next Handler, i int, action, by, reason, prompt string) (*Response, error) {
+func (r *Rules) act(req *Request, next Handler, i int, action, by, reason, prompt, unwatched string) (*Response, error) {
 	req.RuleCredentials = nil
 	if i >= 0 && r.rules[i].Subrequest != nil {
 		req.RuleCredentials = r.rules[i].Subrequest.Credentials
@@ -109,7 +110,11 @@ func (r *Rules) act(req *Request, next Handler, i int, action, by, reason, promp
 		if prompt == "" {
 			prompt = "Allow " + req.Describe() + "?"
 		}
-		ok, err := r.env.Approver.Ask(req.Ctx, AskRequest{Session: req.Session, Filter: r.name, Prompt: prompt, Request: req.Describe(), Origin: req.Subrequest.Origin()})
+		ok, err := r.env.Approver.Ask(req.Ctx, AskRequest{Session: req.Session, Filter: r.name, Prompt: prompt, Request: req.Describe(), Origin: req.Subrequest.Origin(),
+			Unwatched: req.Unwatched(unwatched), Await: req.AwaitApproval})
+		if errors.Is(err, ErrApprovalRequired) {
+			return ApprovalRequired(by, prompt, nil), nil
+		}
 		if err != nil {
 			return Deny(by, "approval failed: "+err.Error()), nil //nolint:nilerr // a failed approval is a deny, not an error
 		}

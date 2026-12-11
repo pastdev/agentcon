@@ -32,7 +32,7 @@ func (d *Daemon) Control() http.Handler {
 		}
 		writeJSON(w, mgmt.Status{
 			Config: cfg.Path, Profiles: profiles, DefaultProfile: cfg.DefaultProfile,
-			Sessions: len(d.listSessions()), PendingPrompts: len(d.Prompts.List()),
+			Sessions: len(d.listSessions()), PendingPrompts: len(d.Prompts.List()), Watchers: d.watchers.count(),
 			CA: d.CA.CertPath(), CABundle: d.CA.BundlePath(),
 			Ready: done && startupErr == nil, Error: errText,
 		})
@@ -93,8 +93,25 @@ func (d *Daemon) Control() http.Handler {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	mux.HandleFunc("GET /_bouncer/prompts", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /_bouncer/prompts", func(w http.ResponseWriter, r *http.Request) {
+		// A watcher's poll is its lease: while it polls, opted-in requests
+		// prompt instead of failing fast.
+		if id := r.URL.Query().Get("watcher"); id != "" {
+			if !d.Config().Prompts.CLIEnabled() {
+				controlError(w, http.StatusForbidden, errPromptsCLIDisabled)
+				return
+			}
+			if !validWatcherID.MatchString(id) {
+				controlError(w, http.StatusBadRequest, "watcher id must be 1 to 64 letters, digits, '-', or '_'")
+				return
+			}
+			d.watchers.touch(id)
+		}
 		writeJSON(w, d.Prompts.List())
+	})
+	mux.HandleFunc("DELETE /_bouncer/watchers/{id}", func(w http.ResponseWriter, r *http.Request) {
+		d.watchers.release(r.PathValue("id"))
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /_bouncer/prompts/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if !d.Config().Prompts.CLIEnabled() {

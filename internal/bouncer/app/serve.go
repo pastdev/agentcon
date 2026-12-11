@@ -12,6 +12,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/pastdev/agentcon/internal/bouncer/daemon"
+	"github.com/pastdev/agentcon/internal/bouncer/prompter"
 	"github.com/pastdev/agentcon/internal/bouncer/running"
 	"github.com/pastdev/agentcon/pkg/bouncer/config"
 	"github.com/pastdev/agentcon/pkg/term"
@@ -66,7 +67,7 @@ func Serve(ctx context.Context, opts ServeOptions) error {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			d.RunTerminalPrompter(pctx, terminalFor(in), out)
+			d.RunTerminalPrompter(pctx, terminalFor(in), out, prompter.StyleFor(out, false))
 		}()
 		// Wait for the prompter to restore the terminal, so the shell is
 		// never left in raw mode.

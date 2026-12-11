@@ -523,6 +523,10 @@ type Rule struct {
 	Reason string `yaml:"reason"`
 	// Prompt is shown for action: ask. Defaults to a description of the request.
 	Prompt string `yaml:"prompt"`
+	// Unwatched is what action: ask does while nobody watches for prompts:
+	// wait (the default) raises the prompt and waits, and retry denies at
+	// once with retry instructions unless the request asks to wait.
+	Unwatched string `yaml:"unwatched"`
 
 	Methods   []string `yaml:"methods"`
 	Path      string   `yaml:"path"`       // glob over the decoded path; * = one segment, ** = any
@@ -1092,6 +1096,12 @@ func normalizeRules(rules []Rule) error {
 		}
 		if r.Action == ActionDeny && len(r.Filters) > 0 {
 			return fmt.Errorf("rules[%d]: filters are not run on action deny", i)
+		}
+		switch {
+		case r.Unwatched != "" && r.Unwatched != "wait" && r.Unwatched != "retry":
+			return fmt.Errorf("rules[%d]: unwatched must be wait or retry, got %q", i, r.Unwatched)
+		case r.Unwatched != "" && r.Action != ActionAsk:
+			return fmt.Errorf("rules[%d]: unwatched applies only to action ask", i)
 		}
 		for j, m := range r.Methods {
 			r.Methods[j] = strings.ToUpper(m)

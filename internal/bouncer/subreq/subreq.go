@@ -95,6 +95,9 @@ func (r *Router) Do(parent *chain.Request, caller chain.SubrequestCaller, spec c
 	for _, k := range hopHeaders {
 		header.Del(k)
 	}
+	// A filter cannot opt a subrequest into waiting. It waits only when
+	// its parent asked to.
+	chain.TakeAwait(header)
 	body := spec.Body
 	info := &chain.SubrequestInfo{Filter: caller.Filter, ID: caller.ID, Depth: depth, Parent: parent.Describe()}
 
@@ -110,7 +113,7 @@ func (r *Router) Do(parent *chain.Request, caller chain.SubrequestCaller, spec c
 	}
 
 	for redirects := 0; ; redirects++ {
-		resp, err := r.hop(ctx, parent.Session, info, caller.Placeholders, method, u, header, body)
+		resp, err := r.hop(ctx, parent, info, caller.Placeholders, method, u, header, body)
 		if err != nil {
 			cancel()
 			return nil, nil, err
@@ -203,16 +206,18 @@ func normalized(u *url.URL) *url.URL {
 }
 
 // hop sends one request, with no redirect handling.
-func (r *Router) hop(ctx context.Context, sess *chain.Session, info *chain.SubrequestInfo, placeholders map[string]string, method string, u *url.URL, header http.Header, body []byte) (*chain.Response, error) {
+func (r *Router) hop(ctx context.Context, parent *chain.Request, info *chain.SubrequestInfo, placeholders map[string]string, method string, u *url.URL, header http.Header, body []byte) (*chain.Response, error) {
 	start := time.Now()
-	live, ok := r.Session(sess)
+	live, ok := r.Session(parent.Session)
 	if !ok {
 		return nil, errors.New("subrequest: session is no longer valid")
 	}
 	req := &chain.Request{
 		Ctx: ctx, Transport: chain.TransportHTTP, Session: live, Profile: live.Profile,
 		Method: method, URL: u, Header: header.Clone(), Body: chain.BytesBody(body), Subrequest: info,
-		Placeholders: placeholders,
+		// Decided per hop: an earlier hop, such as a POST answered with a
+		// 303, may have committed the parent since.
+		Placeholders: placeholders, AwaitApproval: parent.MustWait(), Parent: parent,
 	}
 	e := audit.Entry{
 		Session: live.ID, Label: live.Label, Profile: live.Profile, Transport: chain.TransportHTTP,
@@ -254,6 +259,7 @@ func (r *Router) route(req *chain.Request, e *audit.Entry) (*chain.Response, err
 		if r.Direct == nil {
 			return nil, errors.New("subrequest: no route is configured")
 		}
+		req.Forwarded()
 		return r.Direct(req)
 	}
 	prof, ok := r.Profile(req.Profile)
@@ -279,6 +285,7 @@ func (r *Router) route(req *chain.Request, e *audit.Entry) (*chain.Response, err
 	if r.Tunnel == nil {
 		return nil, errors.New("subrequest: tunneling is not configured")
 	}
+	req.Forwarded()
 	resp, err := r.Tunnel(prof, req)
 	if err != nil {
 		return nil, err

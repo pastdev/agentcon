@@ -16,7 +16,10 @@ import (
 // identical concurrent asks into one question and remembers session-wide
 // answers.
 type Manager struct {
-	b          *prompt.Broker
+	b *prompt.Broker
+	// Watched reports whether an operator is watching for prompts. Nil
+	// counts as watched, so every ask prompts.
+	Watched    func() bool
 	mu         sync.Mutex
 	byJoin     map[string]*waiting
 	remembered map[string]bool
@@ -71,6 +74,10 @@ func (m *Manager) Ask(ctx context.Context, a chain.AskRequest) (bool, error) {
 			return false, fmt.Errorf("approval %s: %w", w.id, ctx.Err())
 		}
 	}
+	if !shouldPrompt(m.Watched, a.Unwatched, a.Await) {
+		m.mu.Unlock()
+		return false, chain.ErrApprovalRequired
+	}
 	t := m.b.Raise(prompt.Question{
 		Kind: prompt.KindConfirm, Source: "filter:" + a.Filter, Message: a.Prompt, Detail: a.Request, Origin: a.Origin,
 		SessionID: sid, SessionLabel: label, Profile: profile,
@@ -105,6 +112,12 @@ func (m *Manager) Ask(ctx context.Context, a chain.AskRequest) (bool, error) {
 		return false, fmt.Errorf("approval: %w", err)
 	}
 	return allow, nil
+}
+
+// shouldPrompt reports whether an ask or claim request that found no
+// remembered answer and no pending prompt to join may raise a prompt.
+func shouldPrompt(watched func() bool, unwatched string, await bool) bool {
+	return unwatched != chain.UnwatchedRetry || await || watched == nil || watched()
 }
 
 // ForgetSession drops remembered decisions for a session.

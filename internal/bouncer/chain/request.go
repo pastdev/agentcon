@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/pastdev/agentcon/internal/bouncer/gitobject"
 	"github.com/pastdev/agentcon/internal/bouncer/gitproto"
@@ -97,6 +98,14 @@ type Request struct {
 	SignerRequest bool
 	// Subrequest is set when a filter made this request with subrequest().
 	Subrequest *SubrequestInfo
+	// Parent is the request a subrequest was made for, or nil.
+	Parent *Request
+	// AwaitApproval is set when the request sent AwaitHeader, or, for a
+	// subrequest, when the request that started it must wait.
+	AwaitApproval bool
+	// committed is set once the request was forwarded with a method that
+	// is not safe to repeat, or a filter sent such a subrequest for it.
+	committed atomic.Bool
 	// Placeholders maps each one-time placeholder the calling filter run
 	// issued to its credential name. Only a subrequest carries them.
 	Placeholders map[string]string

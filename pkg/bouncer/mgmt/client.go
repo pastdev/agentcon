@@ -84,8 +84,10 @@ type Status struct {
 	DefaultProfile string   `json:"default_profile"`
 	Sessions       int      `json:"sessions"`
 	PendingPrompts int      `json:"pending_prompts"`
-	CA             string   `json:"ca"`
-	CABundle       string   `json:"ca_bundle"`
+	// Watchers counts the clients and terminals watching for prompts now.
+	Watchers int    `json:"watchers"`
+	CA       string `json:"ca"`
+	CABundle string `json:"ca_bundle"`
 	// Ready means the startup credential preparation finished. Error holds
 	// its failure, and Ready is false when Error is set.
 	Ready bool   `json:"ready"`
@@ -227,6 +229,26 @@ func (c *Client) Prompts(ctx context.Context) ([]prompt.Pending, error) {
 	var list []prompt.Pending
 	err := c.do(ctx, http.MethodGet, "/_bouncer/prompts", nil, &list)
 	return list, err
+}
+
+// WatcherLease is how long a watcher counts as present after its last
+// WatchPrompts poll. A watcher polls well within it.
+const WatcherLease = 5 * time.Second
+
+// WatchPrompts lists pending prompts and registers or refreshes the
+// watcher lease for id. While a watcher keeps polling, requests that opted
+// into failing fast prompt instead. id is 1 to 64 letters, digits, '-',
+// or '_', chosen by the watcher.
+func (c *Client) WatchPrompts(ctx context.Context, id string) ([]prompt.Pending, error) {
+	var list []prompt.Pending
+	err := c.do(ctx, http.MethodGet, "/_bouncer/prompts?"+url.Values{"watcher": {id}}.Encode(), nil, &list)
+	return list, err
+}
+
+// ReleaseWatcher ends the watcher lease for id at once, rather than
+// letting it lapse.
+func (c *Client) ReleaseWatcher(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodDelete, "/_bouncer/watchers/"+url.PathEscape(id), nil, nil)
 }
 
 // AnswerPrompt settles the pending prompt with the id, whichever prompt it
