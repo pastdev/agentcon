@@ -121,6 +121,36 @@ export default defineFilter({ onRequest(req, next) { return `+tc.call+`; } });`,
 	t.Run("oversized extensions throw", func(t *testing.T) {
 		tester(t, testCase{call: `deny("no", { extensions: { big: "x".repeat(8200) } })`, err: "over the 8192 byte limit"})
 	})
+	// {"big":"..."} is the string plus 10 bytes.
+	t.Run("extensions exactly at the limit pass", func(t *testing.T) {
+		tester(t, testCase{call: `deny("no", { extensions: { big: "x".repeat(8182) } })`,
+			want: chain.Denial{Reason: "no", Status: 403, Extensions: map[string]any{"big": strings.Repeat("x", 8182)}}})
+	})
+	t.Run("extensions one byte over the limit throw", func(t *testing.T) {
+		tester(t, testCase{call: `deny("no", { extensions: { big: "x".repeat(8183) } })`, err: "over the 8192 byte limit"})
+	})
+	t.Run("escaping counts toward the limit", func(t *testing.T) {
+		// Under the walk's lower bound, but each < encodes as \u003c.
+		tester(t, testCase{call: `deny("no", { extensions: { big: "<".repeat(3000) } })`, err: "bytes as JSON, over the 8192 byte limit"})
+	})
+	t.Run("small shared reference passes", func(t *testing.T) {
+		tester(t, testCase{call: `(() => { const s = { k: "v" }; return deny("no", { extensions: { pair: { a: s, b: s } } }); })()`,
+			want: chain.Denial{Reason: "no", Status: 403, Extensions: map[string]any{
+				"pair": map[string]any{"a": map[string]any{"k": "v"}, "b": map[string]any{"k": "v"}},
+			}}})
+	})
+	t.Run("shared string over the limit throws", func(t *testing.T) {
+		tester(t, testCase{call: `(() => { const s = "x".repeat(1024); return deny("no", { extensions: { list: Array(10).fill(s) } }); })()`,
+			err: "over the 8192 byte limit"})
+	})
+	t.Run("doubling graph stops at the limit", func(t *testing.T) {
+		// 41 objects that expand to about 2^41 copies as JSON.
+		tester(t, testCase{call: `(() => { let o = {}; for (let i = 0; i < 40; i++) o = { a: o, b: o };
+  return deny("no", { extensions: { graph: o } }); })()`, err: "over the 8192 byte limit"})
+	})
+	t.Run("long sparse array stops before allocating", func(t *testing.T) {
+		tester(t, testCase{call: `deny("no", { extensions: { list: new Array(1e9) } })`, err: "over the 8192 byte limit"})
+	})
 }
 
 // TestDenyReused checks that a decision made once at module top level gives

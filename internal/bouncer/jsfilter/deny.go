@@ -102,6 +102,13 @@ func extensionsOpt(v goja.Value) (map[string]any, error) {
 		return nil, nil
 	}
 	out := make(map[string]any, len(keys))
+	// The walk spends from budget as it copies, so a graph that shares
+	// references stops before its expansion grows past the limit.
+	b := &budget{left: maxExtensionSize}
+	err := b.spend(2)
+	if err != nil {
+		return nil, fmt.Errorf("extensions: %w", err)
+	}
 	for _, k := range keys {
 		err := problem.ValidName(k)
 		if err == nil && k == "denied_by" {
@@ -110,27 +117,48 @@ func extensionsOpt(v goja.Value) (map[string]any, error) {
 		if err != nil {
 			return nil, fmt.Errorf("extensions: %w", err)
 		}
-		val, err := jsonData(o.Get(k), map[*goja.Object]bool{o: true}, 1)
+		err = b.spend(len(k) + 3)
+		if err != nil {
+			return nil, fmt.Errorf("extensions: %w", err)
+		}
+		val, err := jsonData(o.Get(k), map[*goja.Object]bool{o: true}, 1, b)
 		if err != nil {
 			return nil, fmt.Errorf("extensions.%s: %w", k, err)
 		}
 		out[k] = val
 	}
-	b, err := json.Marshal(out)
+	// The budget is a lower bound, so the encoded size decides.
+	enc, err := json.Marshal(out)
 	if err != nil {
 		return nil, fmt.Errorf("extensions: %w", err)
 	}
-	if len(b) > maxExtensionSize {
-		return nil, fmt.Errorf("extensions are %d bytes as JSON, over the %d byte limit", len(b), maxExtensionSize)
+	if len(enc) > maxExtensionSize {
+		return nil, fmt.Errorf("extensions are %d bytes as JSON, over the %d byte limit", len(enc), maxExtensionSize)
 	}
 	return out, nil
+}
+
+// budget bounds the JSON a walk may copy. Each value spends a lower bound
+// on its encoded length, which escaping only makes longer, so a value
+// that fits the limit never runs out.
+type budget struct {
+	left int
+}
+
+func (b *budget) spend(n int) error {
+	b.left -= n
+	if b.left < 0 {
+		return fmt.Errorf("extensions are over the %d byte limit as JSON", maxExtensionSize)
+	}
+	return nil
 }
 
 // jsonData converts a JS value to JSON data. It rejects anything JSON
 // cannot carry as is: undefined, functions, symbols, bigints, non-finite
 // numbers, objects other than plain objects and arrays, and cycles.
-// seen holds the objects on the current path.
-func jsonData(v goja.Value, seen map[*goja.Object]bool, depth int) (any, error) {
+// seen holds the objects on the current path. Each value spends from b
+// before it is copied.
+func jsonData(v goja.Value, seen map[*goja.Object]bool, depth int, b *budget) (any, error) {
 	if depth > maxJSONDepth {
 		return nil, fmt.Errorf("nested deeper than %d levels", maxJSONDepth)
 	}
@@ -138,18 +166,20 @@ func jsonData(v goja.Value, seen map[*goja.Object]bool, depth int) (any, error) 
 		return nil, errors.New("undefined is not JSON")
 	}
 	if goja.IsNull(v) {
-		return nil, nil
+		return nil, b.spend(4)
 	}
 	o, ok := v.(*goja.Object)
 	if !ok {
 		switch x := v.Export().(type) {
-		case bool, string, int64:
-			return x, nil
+		case string:
+			return x, b.spend(len(x) + 2)
+		case bool, int64:
+			return x, b.spend(1)
 		case float64:
 			if math.IsNaN(x) || math.IsInf(x, 0) {
 				return nil, fmt.Errorf("%v is not JSON", x)
 			}
-			return x, nil
+			return x, b.spend(1)
 		}
 		return nil, fmt.Errorf("a %s is not JSON", v.ExportType())
 	}
@@ -163,10 +193,19 @@ func jsonData(v goja.Value, seen map[*goja.Object]bool, depth int) (any, error) 
 	defer delete(seen, o)
 	switch o.ClassName() {
 	case "Array":
+		err := b.spend(2)
+		if err != nil {
+			return nil, err
+		}
 		n := int(o.Get("length").ToInteger())
+		// Each element spends at least 1, so a long sparse array stops
+		// before it allocates past the limit.
+		if n > b.left {
+			return nil, b.spend(n)
+		}
 		out := make([]any, n)
 		for idx := range n {
-			val, err := jsonData(o.Get(fmt.Sprint(idx)), seen, depth+1)
+			val, err := jsonData(o.Get(fmt.Sprint(idx)), seen, depth+1, b)
 			if err != nil {
 				return nil, fmt.Errorf("[%d]: %w", idx, err)
 			}
@@ -174,9 +213,17 @@ func jsonData(v goja.Value, seen map[*goja.Object]bool, depth int) (any, error) 
 		}
 		return out, nil
 	case "Object":
+		err := b.spend(2)
+		if err != nil {
+			return nil, err
+		}
 		out := map[string]any{}
 		for _, k := range o.Keys() {
-			val, err := jsonData(o.Get(k), seen, depth+1)
+			err := b.spend(len(k) + 3)
+			if err != nil {
+				return nil, err
+			}
+			val, err := jsonData(o.Get(k), seen, depth+1, b)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", k, err)
 			}
