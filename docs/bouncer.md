@@ -169,6 +169,9 @@ X-Bouncer-Denied-By: filter:github-write
 | `Credential unavailable` | 502 | A credential the request needs could not be fetched |
 | `Not a proxy request` | 404 | A plain request reached the proxy port |
 
+The [management API](#management-api) answers errors in the same format, with the HTTP status phrase as `title`, such as `Not Found` for an unknown prompt.
+It has no `denied_by`, because its errors are not request denials.
+
 Two refusals keep their own format.
 A denied git push over HTTP is a receive-pack result, which git prints as `denied by <filter>: <reason>`.
 An SSH refusal is text on the channel.

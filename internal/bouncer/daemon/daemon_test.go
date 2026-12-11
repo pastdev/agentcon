@@ -22,6 +22,7 @@ import (
 	"github.com/pastdev/agentcon/pkg/bouncer/claims"
 	"github.com/pastdev/agentcon/pkg/bouncer/config"
 	"github.com/pastdev/agentcon/pkg/bouncer/mgmt"
+	"github.com/pastdev/agentcon/pkg/bouncer/problem"
 	"github.com/pastdev/agentcon/pkg/bouncer/prompt"
 )
 
@@ -347,6 +348,11 @@ func TestPromptsAPI(t *testing.T) {
 		require.Equal(t, tc.wantStatus, resp.StatusCode, string(body))
 		if tc.wantStatus != http.StatusNoContent {
 			assert.Len(t, d.Prompts.List(), 1, "rejected request settled the prompt")
+			p, ok := problem.Parse(resp.Header.Get("Content-Type"), body)
+			require.True(t, ok, "not a problem: %s", body)
+			assert.Equal(t, problem.Problem{Type: problem.Blank, Title: http.StatusText(tc.wantStatus), Status: tc.wantStatus,
+				Detail: p.Detail}, p)
+			assert.NotEmpty(t, p.Detail)
 			return
 		}
 		got, err := ticket.Wait(context.Background())
@@ -393,6 +399,21 @@ func TestPromptsAPI(t *testing.T) {
 	t.Run("declining disabled", func(t *testing.T) {
 		tester(t, testCase{config: "prompts: {cli: false}\n", method: http.MethodDelete, wantStatus: http.StatusForbidden})
 	})
+}
+
+func TestControlRequiresToken(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "config.yaml")
+	require.NoError(t, os.WriteFile(cfg, []byte("default_profile: p\nprofiles:\n  p: {}\n"), 0o600))
+	d, err := New(Options{ConfigPath: cfg, StateDir: filepath.Join(dir, "state")})
+	require.NoError(t, err)
+	rec := httptest.NewRecorder()
+	d.Control().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/_bouncer/status", nil))
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+	p, ok := problem.Parse(rec.Header().Get("Content-Type"), rec.Body.Bytes())
+	require.True(t, ok, "not a problem: %s", rec.Body.String())
+	assert.Equal(t, problem.Problem{Type: problem.Blank, Title: "Unauthorized", Status: http.StatusUnauthorized,
+		Detail: "admin token required"}, p)
 }
 
 func TestStartupStatus(t *testing.T) {

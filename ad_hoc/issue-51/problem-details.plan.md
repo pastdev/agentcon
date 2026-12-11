@@ -50,6 +50,8 @@ Every HTTP error Bouncer writes uses one helper.
 - Audit decisions do not change.
   Policy refusals stay `deny`, and upstream failures stay `error`.
 - Responses a filter builds with `respond()` are not touched.
+- Management API errors are problems too, with the HTTP status phrase as `title` and no `denied_by`.
+  `mgmt.Client` reads a problem's `detail` into `StatusError.Message`, and falls back to the text body of an older sidecar.
 - A response Bouncer makes in place of an upstream one, such as a refused protocol upgrade or an upstream failure, is a problem too.
   It still passes back through `onResponse` like an upstream response, and it is not recorded as a denial.
 

@@ -22,6 +22,7 @@ import (
 	"github.com/pastdev/agentcon/internal/bouncer/chain"
 	"github.com/pastdev/agentcon/pkg/bouncer/claims"
 	"github.com/pastdev/agentcon/pkg/bouncer/mgmt"
+	"github.com/pastdev/agentcon/pkg/bouncer/problem"
 	"github.com/pastdev/agentcon/pkg/bouncer/prompt"
 )
 
@@ -192,7 +193,10 @@ func TestCreateSessionRawBody(t *testing.T) {
 		require.Equal(t, tc.wantStatus, rec.Code, rec.Body.String())
 		list := cd.d.listSessions()
 		if tc.wantStatus != http.StatusOK {
-			assert.Contains(t, rec.Body.String(), tc.wantErr)
+			p, ok := problem.Parse(rec.Header().Get("Content-Type"), rec.Body.Bytes())
+			require.True(t, ok, "not a problem: %s", rec.Body.String())
+			assert.Equal(t, http.StatusText(tc.wantStatus), p.Title)
+			assert.Contains(t, p.Detail, tc.wantErr)
 			assert.Empty(t, list, "a rejected create made a session")
 			return
 		}
