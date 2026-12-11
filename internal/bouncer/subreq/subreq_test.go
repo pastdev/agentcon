@@ -272,6 +272,28 @@ func TestDo(t *testing.T) {
 		assert.Equal(t, chain.UnwatchedWait, original.Unwatched(chain.UnwatchedRetry), "the original request must not invite a retry")
 		assert.Equal(t, chain.UnwatchedWait, mid.Unwatched(chain.UnwatchedRetry), "nor the GET between them")
 	})
+	t.Run("a redirect after a forwarded write waits", func(t *testing.T) {
+		// POST -> 303 -> GET, with a check on each hop.
+		type hop struct {
+			method string
+			wait   bool
+		}
+		var hops []hop
+		record := filterFunc(func(req *chain.Request, next chain.Handler) (*chain.Response, error) {
+			hops = append(hops, hop{req.Method, req.AwaitApproval})
+			return next(req)
+		})
+		e := newEnv(config.UnmatchedDeny, record)
+		e.answers["https://api.github.com/repos/o/r/merge"] = answer{status: http.StatusSeeOther, location: "https://api.github.com/repos/o/r/result"}
+		p := parent(0)
+		p.Method = http.MethodGet
+		resp, _, err := e.router.Do(p, chain.SubrequestCaller{Filter: "probe"}, chain.SubrequestSpec{URL: "https://api.github.com/repos/o/r/merge", Method: http.MethodPost})
+		require.NoError(t, err)
+		closeBody(resp)
+		assert.Equal(t, []hop{{http.MethodPost, false}, {http.MethodGet, true}}, hops,
+			"the first write may fail fast, and the hop after it must wait")
+		assert.True(t, p.MustWait())
+	})
 	t.Run("a write that fails fast before forwarding commits nothing", func(t *testing.T) {
 		refuse := filterFunc(func(*chain.Request, chain.Handler) (*chain.Response, error) {
 			return chain.ApprovalRequired("f", "Merge?", nil), nil

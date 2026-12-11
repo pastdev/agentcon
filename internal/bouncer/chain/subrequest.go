@@ -25,9 +25,6 @@ type SubrequestInfo struct {
 	Depth int `json:"depth"`
 	// Parent describes the request that caused the subrequest.
 	Parent string `json:"parent"`
-	// AwaitApproval is set when the parent must wait for an operator, as
-	// Request.MustWait says.
-	AwaitApproval bool `json:"-"`
 }
 
 // Origin describes where a subrequest came from, for prompts. It is empty

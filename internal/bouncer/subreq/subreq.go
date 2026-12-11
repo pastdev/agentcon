@@ -99,8 +99,7 @@ func (r *Router) Do(parent *chain.Request, caller chain.SubrequestCaller, spec c
 	// its parent asked to.
 	chain.TakeAwait(header)
 	body := spec.Body
-	info := &chain.SubrequestInfo{Filter: caller.Filter, ID: caller.ID, Depth: depth, Parent: parent.Describe(),
-		AwaitApproval: parent.MustWait()}
+	info := &chain.SubrequestInfo{Filter: caller.Filter, ID: caller.ID, Depth: depth, Parent: parent.Describe()}
 
 	base := parent.Ctx
 	if base == nil {
@@ -216,7 +215,9 @@ func (r *Router) hop(ctx context.Context, parent *chain.Request, info *chain.Sub
 	req := &chain.Request{
 		Ctx: ctx, Transport: chain.TransportHTTP, Session: live, Profile: live.Profile,
 		Method: method, URL: u, Header: header.Clone(), Body: chain.BytesBody(body), Subrequest: info,
-		Placeholders: placeholders, AwaitApproval: info.AwaitApproval, Parent: parent,
+		// Decided per hop: an earlier hop, such as a POST answered with a
+		// 303, may have committed the parent since.
+		Placeholders: placeholders, AwaitApproval: parent.MustWait(), Parent: parent,
 	}
 	e := audit.Entry{
 		Session: live.ID, Label: live.Label, Profile: live.Profile, Transport: chain.TransportHTTP,
