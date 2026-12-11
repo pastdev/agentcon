@@ -30,18 +30,21 @@ const (
 // Entry is one audit record. Its JSON names match the logged fields.
 type Entry struct {
 	// Event is always EventDecision when logged.
-	Event      string `json:"event,omitempty"`
-	Session    string `json:"session,omitempty"`
-	Label      string `json:"label,omitempty"`
-	Profile    string `json:"profile,omitempty"`
-	Transport  string `json:"transport"`
-	Service    string `json:"service,omitempty"`
-	Request    string `json:"request"`
-	Decision   string `json:"decision"` // one of the Decision* constants
-	By         string `json:"by,omitempty"`
-	Reason     string `json:"reason,omitempty"`
-	Status     int    `json:"status,omitempty"`
-	DurationMS int64  `json:"duration_ms"`
+	Event     string `json:"event,omitempty"`
+	Session   string `json:"session,omitempty"`
+	Label     string `json:"label,omitempty"`
+	Profile   string `json:"profile,omitempty"`
+	Transport string `json:"transport"`
+	Service   string `json:"service,omitempty"`
+	Request   string `json:"request"`
+	Decision  string `json:"decision"` // one of the Decision* constants
+	By        string `json:"by,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	// ProblemType is the problem type of an HTTP denial, set only when it
+	// is not about:blank.
+	ProblemType string `json:"problem_type,omitempty"`
+	Status      int    `json:"status,omitempty"`
+	DurationMS  int64  `json:"duration_ms"`
 	// Subrequest is set when a filter made the request with subrequest().
 	Subrequest *Subrequest `json:"subrequest,omitempty"`
 	// Credentials names the credentials the request was sent with, never
@@ -88,6 +91,7 @@ func (l *Log) Write(e Entry) {
 	ev.Str("decision", e.Decision)
 	str("by", e.By)
 	str("reason", e.Reason)
+	str("problem_type", e.ProblemType)
 	if e.Status != 0 {
 		ev.Int("status", e.Status)
 	}

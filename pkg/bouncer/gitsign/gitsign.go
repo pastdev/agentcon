@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/pastdev/agentcon/pkg/bouncer/problem"
 )
 
 // EnvSignerURL names the environment variable holding the signer URL.
@@ -169,11 +171,22 @@ func (r *Result) StatusLines() string {
 // RefusedError is a non-200 answer from the signer or bouncer.
 type RefusedError struct {
 	Status int
-	Body   string
+	// ContentType is the answer's Content-Type header.
+	ContentType string
+	Body        string
 }
 
 func (e *RefusedError) Error() string {
 	msg := strings.TrimSpace(e.Body)
+	if p, ok := problem.Parse(e.ContentType, []byte(e.Body)); ok {
+		msg = p.Detail
+		if msg == "" {
+			msg = p.Title
+		}
+		if by, _ := p.Extensions["denied_by"].(string); by != "" {
+			msg = "denied by " + by + ": " + msg
+		}
+	}
 	if msg == "" {
 		msg = http.StatusText(e.Status)
 	}
@@ -246,7 +259,7 @@ func Sign(ctx context.Context, client *http.Client, r Request) (*Result, error) 
 		return nil, fmt.Errorf("signer response: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, &RefusedError{Status: resp.StatusCode, Body: string(body)}
+		return nil, &RefusedError{Status: resp.StatusCode, ContentType: resp.Header.Get("Content-Type"), Body: string(body)}
 	}
 	if !bytes.HasPrefix(body, []byte("-----BEGIN PGP SIGNATURE-----")) {
 		return nil, errors.New("signer response: not an armored signature")

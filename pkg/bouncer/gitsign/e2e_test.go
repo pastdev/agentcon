@@ -21,6 +21,7 @@ import (
 	"github.com/pastdev/agentcon/internal/bouncer/chain"
 	"github.com/pastdev/agentcon/internal/bouncer/signer"
 	"github.com/pastdev/agentcon/pkg/bouncer/config"
+	"github.com/pastdev/agentcon/pkg/bouncer/problem"
 )
 
 const helperEnv = "AGENTCON_GITSIGN_TEST_HELPER"
@@ -81,7 +82,8 @@ func TestGitEndToEnd(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Stands in for the reference filter: only the claimed repository signs.
 		if r.URL.Query().Get("repository") != claimed {
-			http.Error(w, "agent-bouncer: request denied by filter:signing-repository-scope: repository not claimed", http.StatusForbidden)
+			_ = problem.Write(w, problem.Problem{Title: "Request denied", Status: http.StatusForbidden, Detail: "repository not claimed",
+				Extensions: map[string]any{"denied_by": "filter:signing-repository-scope"}})
 			return
 		}
 		u := *r.URL
@@ -184,7 +186,7 @@ func TestGitEndToEnd(t *testing.T) {
 		out, err := run("", "git", "commit", "-q", "-S", "-m", "denied")
 		require.Error(t, err, out)
 		assert.Contains(t, out, "signer answered 403")
-		assert.Contains(t, out, "repository not claimed")
+		assert.Contains(t, out, "denied by filter:signing-repository-scope: repository not claimed")
 		assert.Equal(t, "b.txt", staged(t))
 	})
 	t.Run("an unknown key fails the commit and keeps the index", func(t *testing.T) {

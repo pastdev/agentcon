@@ -29,6 +29,7 @@ import (
 	"github.com/pastdev/agentcon/internal/bouncer/signer"
 	"github.com/pastdev/agentcon/internal/bouncer/subreq"
 	"github.com/pastdev/agentcon/pkg/bouncer/config"
+	"github.com/pastdev/agentcon/pkg/bouncer/problem"
 )
 
 // Backend supplies sessions and compiled policy; implemented by the daemon.
@@ -89,7 +90,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(r.URL.Path, "/s/"):
 		s.handleReverse(w, r)
 	default:
-		http.Error(w, "agent-bouncer: this is a proxy; set HTTPS_PROXY", http.StatusNotFound)
+		refuse(w, http.StatusNotFound, chain.TitleNotProxy, "this is a proxy; set HTTPS_PROXY")
 	}
 }
 
@@ -114,8 +115,7 @@ func (s *Server) proxySession(r *http.Request) (*chain.Session, bool) {
 
 func proxyAuthRequired(w http.ResponseWriter) {
 	w.Header().Set("Proxy-Authenticate", `Basic realm="agent-bouncer"`)
-	http.Error(w, "agent-bouncer: missing or unknown session token",
-		http.StatusProxyAuthRequired)
+	refuse(w, http.StatusProxyAuthRequired, chain.TitleSessionRequired, "missing or unknown session token")
 }
 
 func (s *Server) entry(sess *chain.Session, service, request string) audit.Entry {
@@ -135,7 +135,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	prof, ok := s.Backend.Profile(sess.Profile)
 	if !ok {
-		http.Error(w, "agent-bouncer: session profile no longer exists", http.StatusForbidden)
+		refuse(w, http.StatusForbidden, chain.TitleProfileRemoved, "session profile no longer exists")
 		return
 	}
 	target := r.Host
@@ -147,7 +147,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		e := s.entry(sess, "", "CONNECT "+target)
 		e.Decision, e.Reason, e.Status, e.DurationMS = audit.DecisionDeny, "host not allowed by profile "+prof.Name, 403, time.Since(start).Milliseconds()
 		s.Audit.Write(e)
-		http.Error(w, "agent-bouncer: "+e.Reason, http.StatusForbidden)
+		refuse(w, http.StatusForbidden, chain.TitleDestination, e.Reason)
 		return
 	}
 
@@ -164,7 +164,11 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 				e.Decision, e.Status = audit.DecisionError, 502
 			}
 			s.Audit.Write(e)
-			http.Error(w, "agent-bouncer: "+err.Error(), e.Status)
+			if e.Decision == audit.DecisionDeny {
+				refuse(w, e.Status, chain.TitleDestination, err.Error())
+			} else {
+				fail(w, e.Status, chain.TitleUpstream, err.Error())
+			}
 			return
 		}
 		e.Decision = audit.DecisionTunnel
@@ -173,7 +177,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 
 	conn, buf, err := http.NewResponseController(w).Hijack()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		fail(w, http.StatusInternalServerError, chain.TitleInternal, err.Error())
 		return
 	}
 	if _, err := conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
@@ -216,7 +220,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	srv := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, ir *http.Request) {
 			if h, _ := config.SplitHostPort(ir.Host); ir.Host != "" && !strings.EqualFold(h, host) {
-				http.Error(w, "agent-bouncer: Host header does not match CONNECT target", http.StatusMisdirectedRequest)
+				refuse(w, http.StatusMisdirectedRequest, chain.TitleBadRequest, "Host header does not match CONNECT target")
 				return
 			}
 			// Re-resolve the session every request: a long-lived tunnel must
@@ -224,17 +228,17 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 			// pick up profile changes from a config reload.
 			sess, ok := s.Backend.Session(token)
 			if !ok {
-				http.Error(w, "agent-bouncer: session is no longer valid", http.StatusProxyAuthRequired)
+				refuse(w, http.StatusProxyAuthRequired, chain.TitleSessionRequired, "session is no longer valid")
 				return
 			}
 			prof, ok := s.Backend.Profile(sess.Profile)
 			if !ok {
-				http.Error(w, "agent-bouncer: session profile no longer exists", http.StatusForbidden)
+				refuse(w, http.StatusForbidden, chain.TitleProfileRemoved, "session profile no longer exists")
 				return
 			}
 			svc := prof.MatchHTTP(target)
 			if svc == nil {
-				http.Error(w, "agent-bouncer: host is no longer an intercepted service", http.StatusForbidden)
+				refuse(w, http.StatusForbidden, chain.TitleDestination, "host is no longer an intercepted service")
 				return
 			}
 			u := &url.URL{Scheme: "https", Host: hostForURL(target, "443"), Path: ir.URL.Path, RawPath: ir.URL.RawPath, RawQuery: ir.URL.RawQuery}
@@ -267,11 +271,11 @@ func (s *Server) handleAbsolute(w http.ResponseWriter, r *http.Request) {
 	}
 	prof, ok := s.Backend.Profile(sess.Profile)
 	if !ok {
-		http.Error(w, "agent-bouncer: session profile no longer exists", http.StatusForbidden)
+		refuse(w, http.StatusForbidden, chain.TitleProfileRemoved, "session profile no longer exists")
 		return
 	}
 	if r.URL.Scheme != "http" {
-		http.Error(w, "agent-bouncer: unsupported scheme "+r.URL.Scheme, http.StatusBadRequest)
+		refuse(w, http.StatusBadRequest, chain.TitleBadRequest, "unsupported scheme "+r.URL.Scheme)
 		return
 	}
 	hostport := r.URL.Host
@@ -288,7 +292,7 @@ func (s *Server) handleAbsolute(w http.ResponseWriter, r *http.Request) {
 	if !prof.Tunnels(hostport) {
 		e.Decision, e.Reason, e.Status = audit.DecisionDeny, "host not allowed by profile "+prof.Name, 403
 		s.Audit.Write(e)
-		http.Error(w, "agent-bouncer: "+e.Reason, http.StatusForbidden)
+		refuse(w, http.StatusForbidden, chain.TitleDestination, e.Reason)
 		return
 	}
 	e.Decision = audit.DecisionTunnel
@@ -299,11 +303,11 @@ func (s *Server) handleAbsolute(w http.ResponseWriter, r *http.Request) {
 	removeHopHeaders(out.Header)
 	resp, err := s.tunnelTransport(prof.AllowPrivate).RoundTrip(out)
 	if err != nil {
-		status := http.StatusBadGateway
 		if errors.Is(err, errNonPublic) {
-			status = http.StatusForbidden
+			refuse(w, http.StatusForbidden, chain.TitleDestination, err.Error())
+			return
 		}
-		http.Error(w, "agent-bouncer: upstream error: "+err.Error(), status)
+		fail(w, http.StatusBadGateway, chain.TitleUpstream, "upstream error: "+err.Error())
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -321,12 +325,12 @@ func (s *Server) handleReverse(w http.ResponseWriter, r *http.Request) {
 	hostport, path, _ := strings.Cut(rest, "/")
 	sess, ok := s.Backend.Session(token)
 	if !ok || token == "" {
-		http.Error(w, "agent-bouncer: unknown session token", http.StatusUnauthorized)
+		refuse(w, http.StatusUnauthorized, chain.TitleSessionRequired, "unknown session token")
 		return
 	}
 	prof, ok := s.Backend.Profile(sess.Profile)
 	if !ok {
-		http.Error(w, "agent-bouncer: session profile no longer exists", http.StatusForbidden)
+		refuse(w, http.StatusForbidden, chain.TitleProfileRemoved, "session profile no longer exists")
 		return
 	}
 	target := hostport
@@ -335,12 +339,12 @@ func (s *Server) handleReverse(w http.ResponseWriter, r *http.Request) {
 	}
 	svc := prof.MatchHTTP(target)
 	if svc == nil {
-		http.Error(w, "agent-bouncer: "+hostport+" is not a configured service", http.StatusForbidden)
+		refuse(w, http.StatusForbidden, chain.TitleDestination, hostport+" is not a configured service")
 		return
 	}
 	u, err := url.Parse("https://" + hostForURL(target, "443") + "/" + path)
 	if err != nil {
-		http.Error(w, "agent-bouncer: bad path", http.StatusBadRequest)
+		refuse(w, http.StatusBadRequest, chain.TitleBadRequest, "bad path")
 		return
 	}
 	u.RawQuery = r.URL.RawQuery
@@ -372,14 +376,15 @@ func (s *Server) intercept(w http.ResponseWriter, r *http.Request, sess *chain.S
 		err = subreq.Check(req)
 	}
 	if err != nil {
-		e.Decision, e.By, e.Reason, e.Status = audit.DecisionDeny, "bouncer", err.Error(), 400
-		writeDenial(w, &chain.Denial{By: "bouncer", Reason: err.Error(), Status: 400})
+		e.Decision, e.By, e.Reason, e.Status = audit.DecisionDeny, byBouncer, err.Error(), http.StatusBadRequest
+		writeDenial(w, &chain.Denial{By: byBouncer, Reason: err.Error(), Status: http.StatusBadRequest, Title: chain.TitleBadRequest})
 		return
 	}
 	h := chain.Build(svc.Filters, s.terminal(svc, r.ContentLength))
 	resp, _ := h(req)
 	if resp.Denial != nil {
 		e.Decision, e.By, e.Reason, e.Status = audit.DecisionDeny, resp.Denial.By, resp.Denial.Reason, resp.Denial.Status
+		e.ProblemType = resp.Denial.ProblemType()
 		if result := pushRejection(req, resp.Denial); result != nil {
 			// Consume the pack so the client reads our response instead of
 			// failing mid-upload.
@@ -414,15 +419,26 @@ func pushRejection(req *chain.Request, d *chain.Denial) []byte {
 	return gitproto.RejectPush(push, fmt.Sprintf("denied by %s: %s", d.By, d.Reason))
 }
 
+// byBouncer names Bouncer itself as the denier of its own checks.
+const byBouncer = "bouncer"
+
+// writeDenial sends d as a problem, naming its denier in a header too.
 func writeDenial(w http.ResponseWriter, d *chain.Denial) {
-	status := d.Status
-	if status == 0 {
-		status = http.StatusForbidden
+	if d.By != "" {
+		w.Header().Set("X-Bouncer-Denied-By", d.By)
 	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("X-Bouncer-Denied-By", d.By)
-	w.WriteHeader(status)
-	_, _ = fmt.Fprintf(w, "agent-bouncer: request denied by %s: %s\n", d.By, d.Reason)
+	_ = problem.Write(w, d.Problem())
+}
+
+// refuse sends a denial Bouncer made itself, outside any policy chain.
+func refuse(w http.ResponseWriter, status int, title, detail string) {
+	writeDenial(w, &chain.Denial{By: byBouncer, Reason: detail, Status: status, Title: title})
+}
+
+// fail sends an error that is no one's denial, such as an upstream
+// failure.
+func fail(w http.ResponseWriter, status int, title, detail string) {
+	_ = problem.Write(w, problem.Problem{Title: title, Status: status, Detail: detail})
 }
 
 func (s *Server) writeResponse(w http.ResponseWriter, resp *chain.Response) {

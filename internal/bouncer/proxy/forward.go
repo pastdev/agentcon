@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"github.com/pastdev/agentcon/internal/bouncer/credinject"
 	"github.com/pastdev/agentcon/internal/bouncer/creds"
 	"github.com/pastdev/agentcon/internal/bouncer/policy"
+	"github.com/pastdev/agentcon/pkg/bouncer/problem"
 )
 
 // forwarder is the terminal handler: attach credentials and send upstream.
@@ -27,7 +29,7 @@ func (s *Server) forwarder(svc *policy.Service, origLength int64) chain.Handler 
 		u := *req.URL
 		credentialed := len(svc.Config.Credentials) > 0
 		if credentialed && header.Get("Upgrade") != "" && !svc.Config.AllowUpgrade {
-			return synthetic(http.StatusForbidden, "agent-bouncer: protocol upgrades on "+svc.Config.Name+" are not allowed (the upgraded stream can't be filtered); set allow_upgrade: true to permit"), nil
+			return synthetic(http.StatusForbidden, chain.DefaultDenialTitle, "protocol upgrades on "+svc.Config.Name+" are not allowed (the upgraded stream can't be filtered); set allow_upgrade: true to permit"), nil
 		}
 		var querySecrets []string
 		// substituted is the outbound body when a secret was placed in it.
@@ -58,9 +60,9 @@ func (s *Server) forwarder(svc *policy.Service, origLength int64) chain.Handler 
 		}
 		out, err := http.NewRequestWithContext(req.Ctx, req.Method, u.String(), body)
 		if err != nil {
-			r := synthetic(http.StatusBadGateway, "agent-bouncer: "+err.Error())
+			r := synthetic(http.StatusBadGateway, chain.TitleUpstream, err.Error())
 			r.UpstreamErr = err
-			return r, nil //nolint:nilerr // upstream problems become a synthetic 502 for the agent
+			return r, nil
 		}
 		out.Header = header
 		out.ContentLength = length
@@ -68,7 +70,7 @@ func (s *Server) forwarder(svc *policy.Service, origLength int64) chain.Handler 
 
 		resp, err := s.Transport.RoundTrip(out)
 		if err != nil {
-			r := synthetic(http.StatusBadGateway, "agent-bouncer: upstream error: "+err.Error())
+			r := synthetic(http.StatusBadGateway, chain.TitleUpstream, "upstream error: "+err.Error())
 			r.UpstreamErr = fmt.Errorf("upstream: %w", err)
 			return r, nil
 		}
@@ -85,7 +87,7 @@ func (s *Server) forwarder(svc *policy.Service, origLength int64) chain.Handler 
 			// agent a raw stream on a request that was never meant to upgrade.
 			if header.Get("Upgrade") == "" || (credentialed && !svc.Config.AllowUpgrade) {
 				_ = resp.Body.Close()
-				return synthetic(http.StatusBadGateway, "agent-bouncer: unexpected protocol upgrade from upstream"), nil
+				return synthetic(http.StatusBadGateway, chain.TitleUpstream, "unexpected protocol upgrade from upstream"), nil
 			}
 			if rwc, ok := resp.Body.(io.ReadWriteCloser); ok {
 				r.Upgrade = rwc
@@ -114,9 +116,18 @@ func scrubSecret(h http.Header, secret string) {
 	}
 }
 
-func synthetic(status int, msg string) *chain.Response {
-	return &chain.Response{Status: status, Header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}},
-		Body: chain.BytesBody([]byte(msg + "\n"))}
+// synthetic is a response Bouncer makes in place of an upstream one. It
+// passes back through the chain like an upstream response, so it is not a
+// denial. A 403 names Bouncer as the denier, as its own checks do.
+func synthetic(status int, title, detail string) *chain.Response {
+	p := problem.Problem{Title: title, Status: status, Detail: detail}
+	h := http.Header{"Content-Type": {problem.ContentType}, "X-Content-Type-Options": {"nosniff"}}
+	if status == http.StatusForbidden {
+		p.Extensions = map[string]any{"denied_by": byBouncer}
+		h.Set("X-Bouncer-Denied-By", byBouncer)
+	}
+	body, _ := json.Marshal(p)
+	return &chain.Response{Status: status, Header: h, Body: chain.BytesBody(append(body, '\n'))}
 }
 
 // attach replaces the placeholders req may use and applies inject, or
@@ -129,7 +140,7 @@ func (s *Server) attach(svc *policy.Service, req *chain.Request, header http.Hea
 	if req.Subrequest != nil && len(req.Placeholders) > 0 && req.Body != nil {
 		b, err := req.Body.ReadAll()
 		if err != nil {
-			return nil, nil, synthetic(http.StatusBadGateway, "agent-bouncer: read subrequest body: "+err.Error())
+			return nil, nil, synthetic(http.StatusBadGateway, chain.TitleInternal, "read subrequest body: "+err.Error())
 		}
 		body = b
 	}
@@ -142,7 +153,7 @@ func (s *Server) attach(svc *policy.Service, req *chain.Request, header http.Hea
 		return nil, nil, nil
 	}
 	if u.Scheme != "https" && !svc.Config.Insecure {
-		return nil, nil, synthetic(http.StatusForbidden, "agent-bouncer: refusing to send credentials over plain HTTP; use https (or set insecure: true on the service for local development)")
+		return nil, nil, synthetic(http.StatusForbidden, chain.DefaultDenialTitle, "refusing to send credentials over plain HTTP; use https (or set insecure: true on the service for local development)")
 	}
 	kind := credinject.Kind(req)
 	secrets := map[string]creds.Secret{}
@@ -150,7 +161,7 @@ func (s *Server) attach(svc *policy.Service, req *chain.Request, header http.Hea
 		secret, err := s.Creds.Get(req.Ctx, name, kind)
 		if err != nil {
 			creds.LogError(s.Log.Warn(), err).Str("service", svc.Config.Name).Str("credential", name).Msg("credential unavailable")
-			return nil, nil, synthetic(http.StatusBadGateway, "agent-bouncer: "+creds.Unavailable(svc.Config.Name).Error())
+			return nil, nil, synthetic(http.StatusBadGateway, chain.TitleCredential, creds.Unavailable(svc.Config.Name).Error())
 		}
 		secrets[name] = secret
 	}

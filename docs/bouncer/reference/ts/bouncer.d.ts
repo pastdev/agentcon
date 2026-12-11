@@ -151,7 +151,39 @@ declare module "bouncer" {
     headers: Headers;
     body: Body;
     /** Set when a later filter or rule denied the request. */
-    denied: { by: string; reason: string } | null;
+    denied: Denied | null;
+  }
+
+  /** A denial as its problem details. Deeply frozen. */
+  export interface Denied {
+    /** The filter or rule that denied, or "bouncer" for its own checks. */
+    by: string;
+    /** The denial reason, which is the problem's `detail`. */
+    reason: string;
+    status: number;
+    /** The problem type URI, "about:blank" unless the denier set one. */
+    type: string;
+    title: string;
+    /** Extension members the denier set. {} when none. */
+    extensions: Record<string, unknown>;
+  }
+
+  /** JSON data, as deny() extension values must be. */
+  export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+
+  export interface DenyOptions {
+    /** HTTP status, 400 to 599. Default 403. */
+    status?: number;
+    /** Problem type: an absolute URI or "about:blank". Default "about:blank". */
+    type?: string;
+    /** Problem title, at most 200 characters. Needs a type other than "about:blank". Default "Request denied". */
+    title?: string;
+    /**
+     * Extension members. A name starts with a letter, has only letters, digits,
+     * and underscores, and has at least 3 characters. type, title, status, detail,
+     * instance, and denied_by are reserved. At most 8 KiB as JSON.
+     */
+    extensions?: Record<string, JsonValue>;
   }
 
   /** Opaque result of deny() / respond(). */
@@ -180,8 +212,11 @@ declare module "bouncer" {
 
   export function defineFilter<C = Record<string, any>>(def: FilterDefinition<C>): FilterDefinition<C>;
 
-  /** Refuse the request. HTTP clients get `status` (default 403) and the reason as text. */
-  export function deny(reason: string, opts?: { status?: number }): Decision;
+  /**
+   * Refuse the request. HTTP clients get an RFC 9457 problem with `status`
+   * (default 403) and the reason as `detail`. Invalid options throw a TypeError.
+   */
+  export function deny(reason: string, opts?: DenyOptions): Decision;
 
   /** Answer the request directly without contacting upstream. */
   export function respond(status: number, body?: string | Uint8Array | object, headers?: Record<string, string>): Decision;

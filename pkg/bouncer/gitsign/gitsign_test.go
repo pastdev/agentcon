@@ -251,6 +251,24 @@ func TestRunMain(t *testing.T) {
 	})
 	t.Run("relays a denial and exits 1", func(t *testing.T) {
 		tester(t, testCase{
+			args: signArgs, status: 403,
+			body:     `{"type":"about:blank","title":"Request denied","status":403,"detail":"repository not claimed","denied_by":"filter:signing-repository-scope"}`,
+			headers:  map[string]string{"Content-Type": "application/problem+json"},
+			wantCode: 1, wantStderr: "bouncer: signer answered 403: denied by filter:signing-repository-scope: repository not claimed\n",
+			wantSent: true, wantQuery: "key=C26E02CE599B53FF&repository=github.com%2Fpastdev%2Fagentcon",
+		})
+	})
+	t.Run("relays a problem without a denier", func(t *testing.T) {
+		tester(t, testCase{
+			args: signArgs, status: 502,
+			body:     `{"type":"about:blank","title":"Credential unavailable","status":502}`,
+			headers:  map[string]string{"Content-Type": "application/problem+json"},
+			wantCode: 1, wantStderr: "bouncer: signer answered 502: Credential unavailable\n",
+			wantSent: true, wantQuery: "key=C26E02CE599B53FF&repository=github.com%2Fpastdev%2Fagentcon",
+		})
+	})
+	t.Run("relays a text refusal as is", func(t *testing.T) {
+		tester(t, testCase{
 			args: signArgs, status: 403, body: "agent-bouncer: request denied by filter:signing-repository-scope: repository not claimed\n",
 			wantCode: 1, wantStderr: "bouncer: signer answered 403: agent-bouncer: request denied by filter:signing-repository-scope: repository not claimed",
 			wantSent: true, wantQuery: "key=C26E02CE599B53FF&repository=github.com%2Fpastdev%2Fagentcon",

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pastdev/agentcon/pkg/bouncer/claims"
+	"github.com/pastdev/agentcon/pkg/bouncer/problem"
 	"github.com/pastdev/agentcon/pkg/bouncer/prompt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -66,7 +67,33 @@ func TestClient(t *testing.T) {
 			},
 		})
 	})
-	t.Run("includes the http error body", func(t *testing.T) {
+	t.Run("uses a problem's detail", func(t *testing.T) {
+		tester(t, testCase{
+			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = problem.Write(w, problem.Problem{Title: "Not Found", Status: http.StatusNotFound, Detail: "no such session"})
+			}),
+			token: "t",
+			check: func(t *testing.T, c *Client) {
+				t.Helper()
+				err := c.EndSession(t.Context(), "missing")
+				require.EqualError(t, err, "no such session")
+				require.ErrorIs(t, err, ErrNotFound)
+			},
+		})
+	})
+	t.Run("uses a problem's title without a detail", func(t *testing.T) {
+		tester(t, testCase{
+			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = problem.Write(w, problem.Problem{Title: "Forbidden", Status: http.StatusForbidden})
+			}),
+			token: "t",
+			check: func(t *testing.T, c *Client) {
+				t.Helper()
+				require.EqualError(t, c.EndSession(t.Context(), "x"), "Forbidden")
+			},
+		})
+	})
+	t.Run("includes a text error body from an older sidecar", func(t *testing.T) {
 		tester(t, testCase{
 			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				http.Error(w, "no such session", http.StatusNotFound)

@@ -235,6 +235,7 @@ func (r *Router) hop(ctx context.Context, sess *chain.Session, info *chain.Subre
 		e.Decision, e.By, e.Reason = audit.DecisionError, byBouncer, err.Error()
 	case resp.Denial != nil:
 		e.Decision, e.By, e.Reason, e.Status = audit.DecisionDeny, resp.Denial.By, resp.Denial.Reason, resp.Denial.Status
+		e.ProblemType = resp.Denial.ProblemType()
 	case e.Decision == "":
 		e.Decision, e.By, e.Status = audit.DecisionAllow, req.AllowedBy, resp.Status
 	}
@@ -266,14 +267,14 @@ func (r *Router) route(req *chain.Request, e *audit.Entry) (*chain.Response, err
 		e.Service = svc.Config.Name
 		err := Check(req)
 		if err != nil {
-			return &chain.Response{Status: http.StatusBadRequest, Denial: &chain.Denial{By: byBouncer, Reason: err.Error(), Status: http.StatusBadRequest}}, nil //nolint:nilerr // a failed check is a denial, as for an agent request
+			return &chain.Response{Status: http.StatusBadRequest, Denial: &chain.Denial{By: byBouncer, Reason: err.Error(), Status: http.StatusBadRequest, Title: chain.TitleBadRequest}}, nil //nolint:nilerr // a failed check is a denial, as for an agent request
 		}
 		resp, _ := chain.Build(svc.Filters, r.Terminal(svc, req.Body.Len()))(req)
 		return resp, nil
 	}
 	if !prof.Tunnels(hp) {
 		reason := "host not allowed by profile " + prof.Name
-		return &chain.Response{Status: http.StatusForbidden, Denial: &chain.Denial{By: byBouncer, Reason: reason, Status: http.StatusForbidden}}, nil
+		return &chain.Response{Status: http.StatusForbidden, Denial: &chain.Denial{By: byBouncer, Reason: reason, Status: http.StatusForbidden, Title: chain.TitleDestination}}, nil
 	}
 	if r.Tunnel == nil {
 		return nil, errors.New("subrequest: tunneling is not configured")

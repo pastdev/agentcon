@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/pastdev/agentcon/pkg/bouncer/claims"
+	"github.com/pastdev/agentcon/pkg/bouncer/problem"
 	"github.com/pastdev/agentcon/pkg/bouncer/prompt"
 )
 
@@ -292,8 +293,8 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return &StatusError{Code: resp.StatusCode, Message: strings.TrimSpace(string(msg))}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return &StatusError{Code: resp.StatusCode, Message: errorMessage(resp.Header.Get("Content-Type"), body)}
 	}
 	if out != nil {
 		err = json.NewDecoder(resp.Body).Decode(out)
@@ -302,4 +303,16 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 		}
 	}
 	return nil
+}
+
+// errorMessage is the text of an error response: a problem's detail, or
+// the body as is from a sidecar that answers with text.
+func errorMessage(contentType string, body []byte) string {
+	if p, ok := problem.Parse(contentType, body); ok {
+		if p.Detail != "" {
+			return p.Detail
+		}
+		return p.Title
+	}
+	return strings.TrimSpace(string(body))
 }
