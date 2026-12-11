@@ -803,6 +803,7 @@ Each settled prompt leaves one history line, with the time, a two-character code
 | `! ` | not settled, with the reason |
 
 `NO_COLOR` turns colors off, and `TERM=dumb` also turns off the redrawn countdown.
+Output that is not a terminal, or a Windows console that cannot turn on ANSI processing, gets plain output with no colors, redraw, or title.
 A locale that is not UTF-8 gets ASCII codes, such as `+` for allow and `-` for deny.
 The `bouncer serve` terminal also carries its log, so it never sets the title or rings the bell.
 A declined or expired approval or claim request is a deny.

@@ -3,6 +3,7 @@ package prompter
 import (
 	"context"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -250,4 +251,31 @@ func TestRunWatchStyle(t *testing.T) {
 	// A title sequence ends with BEL too.
 	assert.Equal(t, 1, strings.Count(got, bell)-strings.Count(got, "\x1b]2;"), "one bell per prompt")
 	assert.Contains(t, got, "…   filter:f          msg a1")
+}
+
+func TestStyleFor(t *testing.T) {
+	type testCase struct {
+		out  func(t *testing.T) io.Writer
+		want Style
+	}
+	tester := func(t *testing.T, tc testCase) {
+		t.Helper()
+		assert.Equal(t, tc.want, StyleFor(tc.out(t), true))
+	}
+
+	t.Run("a buffer is plain", func(t *testing.T) {
+		tester(t, testCase{out: func(*testing.T) io.Writer { return &strings.Builder{} }, want: Style{ASCII: true}})
+	})
+	t.Run("a pipe is plain", func(t *testing.T) {
+		tester(t, testCase{out: func(t *testing.T) io.Writer {
+			t.Helper()
+			r, w, err := os.Pipe()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
+			return w
+		}, want: Style{ASCII: true}})
+	})
+	t.Run("nil is plain", func(t *testing.T) {
+		tester(t, testCase{out: func(*testing.T) io.Writer { return nil }, want: Style{ASCII: true}})
+	})
 }

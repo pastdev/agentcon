@@ -201,6 +201,8 @@ Terminal title and bell, for the watcher only:
 - The bell rings once when each prompt shows.
 - The daemon prompter leaves the title and bell alone, because its terminal also carries its log.
 - Color is skipped with `NO_COLOR` or `TERM=dumb`.
+- The style comes from the terminal that receives the output, not stdin, since Windows keeps the console width on the output handle.
+  On Windows, `term.EnableVT` turns on ANSI processing for that handle, and output that is not a terminal, or that cannot enable it, gets the plain style.
 
 A settled prompt's header stays in the scrollback above its history line, since nothing above the input line is redrawn.
 

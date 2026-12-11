@@ -3,6 +3,8 @@ package prompter
 import (
 	"fmt"
 	"hash/fnv"
+	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -10,6 +12,7 @@ import (
 
 	"github.com/pastdev/agentcon/internal/bouncer/approval"
 	"github.com/pastdev/agentcon/pkg/bouncer/prompt"
+	"github.com/pastdev/agentcon/pkg/term"
 )
 
 // Style says what the terminal can show. The zero Style is plain: no
@@ -28,6 +31,21 @@ type Style struct {
 	// Width returns the terminal width in columns. Nil or a result below
 	// 20 means 80.
 	Width func() int
+}
+
+// StyleFor picks the style for output written to out. Only a terminal
+// whose ANSI support can be established gets color, redraw, and the
+// title. Anything else gets the plain style, which needs no escapes.
+func StyleFor(out io.Writer, watch bool) Style {
+	f, ok := out.(*os.File)
+	if !ok {
+		return Style{ASCII: true}
+	}
+	fd := int(f.Fd())
+	if !term.IsTerminal(fd) || !term.EnableVT(fd) {
+		return Style{ASCII: true}
+	}
+	return DetectStyle(os.Getenv, func() int { return term.Width(fd) }, watch)
 }
 
 // DetectStyle picks the style for a terminal from the environment and its

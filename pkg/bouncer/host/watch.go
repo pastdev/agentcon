@@ -94,9 +94,10 @@ func Watch(ctx context.Context, o WatchOptions) error {
 	if o.In == nil || !term.IsTerminal(int(o.In.Fd())) {
 		return ErrNotTerminal
 	}
-	fd := int(o.In.Fd())
-	style := prompter.DetectStyle(os.Getenv, func() int { return term.Width(fd) }, true)
-	return watch(ctx, term.New(fd), o, watchClock{now: time.Now, reconnectFirst: time.Second, reconnectMax: 30 * time.Second}, style)
+	// The style comes from the output, which is where Windows keeps the
+	// console width and where ANSI support has to be switched on.
+	style := prompter.StyleFor(o.Out, true)
+	return watch(ctx, term.New(int(o.In.Fd())), o, watchClock{now: time.Now, reconnectFirst: time.Second, reconnectMax: 30 * time.Second}, style)
 }
 
 func watch(ctx context.Context, tty prompter.Terminal, o WatchOptions, clock watchClock, style prompter.Style) error {

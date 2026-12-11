@@ -67,7 +67,7 @@ func Serve(ctx context.Context, opts ServeOptions) error {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			d.RunTerminalPrompter(pctx, terminalFor(in), out, styleFor(in))
+			d.RunTerminalPrompter(pctx, terminalFor(in), out, prompter.StyleFor(out, false))
 		}()
 		// Wait for the prompter to restore the terminal, so the shell is
 		// never left in raw mode.
@@ -110,16 +110,6 @@ func Serve(ctx context.Context, opts ServeOptions) error {
 		return fmt.Errorf("daemon: %w", err)
 	}
 	return nil
-}
-
-// styleFor picks the prompt style for the terminal behind in.
-func styleFor(in io.Reader) prompter.Style {
-	widthOf := func() int { return 0 }
-	if f, ok := in.(*os.File); ok {
-		fd := int(f.Fd())
-		widthOf = func() int { return term.Width(fd) }
-	}
-	return prompter.DetectStyle(os.Getenv, widthOf, false)
 }
 
 // terminalFor returns the terminal behind in, or a plain reader that never
