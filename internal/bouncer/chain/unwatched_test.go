@@ -105,13 +105,31 @@ func TestRequestUnwatched(t *testing.T) {
 	assert.Equal(t, UnwatchedWait, http.Unwatched(UnwatchedWait))
 	assert.Equal(t, UnwatchedWait, http.Unwatched(""))
 	assert.Equal(t, UnwatchedWait, ssh.Unwatched(UnwatchedRetry), "SSH always waits")
+}
 
-	get := &Request{Transport: TransportHTTP}
-	get.CommitSubrequest("GET")
-	assert.Equal(t, UnwatchedRetry, get.Unwatched(UnwatchedRetry), "a GET subrequest repeats safely")
-	post := &Request{Transport: TransportHTTP}
-	post.CommitSubrequest("POST")
-	assert.Equal(t, UnwatchedWait, post.Unwatched(UnwatchedRetry), "a POST subrequest would repeat")
+func TestForwarded(t *testing.T) {
+	type testCase struct {
+		method string
+		want   string
+	}
+	tester := func(t *testing.T, tc testCase) {
+		t.Helper()
+		root := &Request{Transport: TransportHTTP, Method: http.MethodGet}
+		mid := &Request{Transport: TransportHTTP, Method: http.MethodGet, Parent: root}
+		leaf := &Request{Transport: TransportHTTP, Method: tc.method, Parent: mid}
+		leaf.Forwarded()
+		for name, r := range map[string]*Request{"root": root, "mid": mid, "leaf": leaf} {
+			assert.Equal(t, tc.want, r.Unwatched(UnwatchedRetry), name)
+		}
+	}
+
+	t.Run("a forwarded write commits every ancestor", func(t *testing.T) { tester(t, testCase{method: http.MethodPost, want: UnwatchedWait}) })
+	t.Run("a forwarded read commits nothing", func(t *testing.T) { tester(t, testCase{method: http.MethodGet, want: UnwatchedRetry}) })
+	t.Run("ssh is never marked", func(t *testing.T) {
+		r := &Request{Transport: TransportSSH, Method: ""}
+		r.Forwarded()
+		assert.False(t, r.committed.Load())
+	})
 }
 
 func TestBuildCommits(t *testing.T) {

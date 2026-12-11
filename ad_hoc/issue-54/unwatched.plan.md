@@ -34,8 +34,9 @@ When an opted-in call would raise a prompt, it raises one if any of these hold.
 Otherwise it fails fast without creating a pending prompt.
 
 A retry must never repeat a write.
-Once the request was forwarded with a method other than `GET`, `HEAD`, or `OPTIONS`, or a filter sent such a subrequest for it, an opted-in call waits instead of failing fast.
-`chain.Build` marks a request when it reaches the terminal, and `subreq` marks the parent of an unsafe subrequest.
+Once the request was forwarded with a method other than `GET`, `HEAD`, or `OPTIONS`, or a subrequest made for it at any depth was, an opted-in call waits instead of failing fast.
+`Request.Forwarded` marks a write and every request above it through `Parent`, when `chain.Build` reaches its terminal or `subreq` tunnels it.
+A write that fails fast before it is forwarded marks nothing.
 After a `GET`, a call still fails fast, so a filter can ask in `onResponse` before showing a response.
 A remembered session answer, or a claim the session holds, still resolves without asking, as today.
 

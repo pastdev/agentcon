@@ -72,10 +72,15 @@ func safeMethod(method string) bool {
 	return false
 }
 
-// commit marks r committed when method is not safe to repeat.
-func (r *Request) commit(method string) {
-	if r != nil && r.Transport == TransportHTTP && !safeMethod(method) {
-		r.committed.Store(true)
+// Forwarded records that r is going upstream. When its method is not
+// safe to repeat, r and every request it was made for are committed, so
+// none of them invites a retry that would send the write again.
+func (r *Request) Forwarded() {
+	if r == nil || r.Transport != TransportHTTP || safeMethod(r.Method) {
+		return
+	}
+	for q := r; q != nil; q = q.Parent {
+		q.committed.Store(true)
 	}
 }
 
@@ -84,15 +89,6 @@ func (r *Request) commit(method string) {
 // send the header because it is SSH, or r already sent a write.
 func (r *Request) MustWait() bool {
 	return r != nil && (r.AwaitApproval || r.Transport == TransportSSH || r.committed.Load())
-}
-
-// CommitSubrequest marks r committed when a filter sends a subrequest for
-// it with method, so a later prompt does not invite a retry that would
-// repeat the subrequest.
-func (r *Request) CommitSubrequest(method string) {
-	if r != nil && !safeMethod(method) {
-		r.committed.Store(true)
-	}
 }
 
 // ApprovalRequired builds the denial for an opted-in prompt that nobody is

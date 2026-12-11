@@ -102,7 +102,7 @@ func Build(filters []Filter, terminal Handler) Handler {
 	// A request that reaches the terminal is forwarded, so from then on a
 	// retry could repeat a write.
 	h := func(req *Request) (*Response, error) {
-		req.commit(req.Method)
+		req.Forwarded()
 		return terminal(req)
 	}
 	for i := len(filters) - 1; i >= 0; i-- {

@@ -183,7 +183,7 @@ A remembered "for this session" answer, or an identical prompt already pending, 
 On SSH, `retry` waits, because SSH has no header to opt back in with.
 
 `retry` fails fast only while a retry cannot repeat a write.
-Once the request was forwarded with a method other than `GET`, `HEAD`, or `OPTIONS`, or a filter sent such a subrequest for it, `retry` waits instead.
+Once the request was forwarded with a method other than `GET`, `HEAD`, or `OPTIONS`, or a subrequest made for it at any depth was, `retry` waits instead.
 An `ask()` after `await next(req)` on a `POST`, or in `onResponse` after one, prompts and waits.
 After a `GET`, it still fails fast, so a filter can ask before showing a response to the agent.
 A subrequest made for an SSH request, or for a request that already sent a write, waits too, at any depth.

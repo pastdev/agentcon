@@ -213,7 +213,7 @@ func TestDo(t *testing.T) {
 			want bool
 		}
 		committed := parent(0)
-		committed.CommitSubrequest(http.MethodPost)
+		committed.Forwarded()
 		ssh := &chain.Request{Ctx: context.Background(), Transport: chain.TransportSSH, Session: parent(0).Session,
 			SSH: &chain.SSHInfo{Host: "github.com", Kind: "git", Command: "git-receive-pack 'o/r.git'"}}
 		for _, pc := range []parentCase{
@@ -241,6 +241,58 @@ func TestDo(t *testing.T) {
 			require.NoError(t, err, pc.name)
 			assert.Equal(t, pc.want, grandchild.AwaitApproval, pc.name+" grandchild")
 		}
+	})
+	t.Run("a write two levels down commits every ancestor", func(t *testing.T) {
+		// original -> GET subrequest -> a filter on it sends a POST.
+		var e *env
+		var mid *chain.Request
+		nested := filterFunc(func(req *chain.Request, next chain.Handler) (*chain.Response, error) {
+			if req.Method == http.MethodGet && req.Subrequest != nil && req.Subrequest.Depth == 1 {
+				mid = req
+				resp, _, err := e.router.Do(req, chain.SubrequestCaller{Filter: "inner"},
+					chain.SubrequestSpec{URL: "https://api.github.com/repos/o/r/issues", Method: http.MethodPost})
+				if err != nil {
+					return nil, err
+				}
+				closeBody(resp)
+			}
+			return next(req)
+		})
+		e = newEnv(config.UnmatchedDeny, nested)
+		original := parent(0)
+		original.Method = http.MethodGet
+		_, _, err := e.router.Do(original, chain.SubrequestCaller{Filter: "outer"}, chain.SubrequestSpec{URL: "https://api.github.com/repos/o/r"})
+		require.NoError(t, err)
+		require.NotNil(t, mid)
+		var posted bool
+		for _, s := range e.seen {
+			posted = posted || s.method == http.MethodPost
+		}
+		require.True(t, posted, "the POST reached the upstream")
+		assert.Equal(t, chain.UnwatchedWait, original.Unwatched(chain.UnwatchedRetry), "the original request must not invite a retry")
+		assert.Equal(t, chain.UnwatchedWait, mid.Unwatched(chain.UnwatchedRetry), "nor the GET between them")
+	})
+	t.Run("a write that fails fast before forwarding commits nothing", func(t *testing.T) {
+		refuse := filterFunc(func(*chain.Request, chain.Handler) (*chain.Response, error) {
+			return chain.ApprovalRequired("f", "Merge?", nil), nil
+		})
+		e := newEnv(config.UnmatchedDeny, refuse)
+		p := parent(0)
+		p.Method = http.MethodGet
+		resp, _, err := e.router.Do(p, chain.SubrequestCaller{Filter: "probe"}, chain.SubrequestSpec{URL: "https://api.github.com/repos/o/r", Method: http.MethodPost})
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusPreconditionRequired, resp.Status)
+		assert.Equal(t, chain.UnwatchedRetry, p.Unwatched(chain.UnwatchedRetry))
+	})
+	t.Run("a tunneled write commits its parent", func(t *testing.T) {
+		e := newEnv(config.UnmatchedTunnel)
+		p := parent(0)
+		p.Method = http.MethodGet
+		_, _, err := e.router.Do(p, chain.SubrequestCaller{Filter: "probe"}, chain.SubrequestSpec{URL: "https://example.com/hook", Method: http.MethodPost})
+		require.NoError(t, err)
+		require.Len(t, e.seen, 1)
+		assert.Equal(t, "tunnel", e.seen[0].via)
+		assert.Equal(t, chain.UnwatchedWait, p.Unwatched(chain.UnwatchedRetry))
 	})
 	t.Run("the first write subrequest can still fail fast", func(t *testing.T) {
 		var sawReq *chain.Request

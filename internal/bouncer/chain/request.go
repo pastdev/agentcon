@@ -98,6 +98,8 @@ type Request struct {
 	SignerRequest bool
 	// Subrequest is set when a filter made this request with subrequest().
 	Subrequest *SubrequestInfo
+	// Parent is the request a subrequest was made for, or nil.
+	Parent *Request
 	// AwaitApproval is set when the request sent AwaitHeader, or, for a
 	// subrequest, when the request that started it must wait.
 	AwaitApproval bool

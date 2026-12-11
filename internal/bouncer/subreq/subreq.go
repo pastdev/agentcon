@@ -101,9 +101,6 @@ func (r *Router) Do(parent *chain.Request, caller chain.SubrequestCaller, spec c
 	body := spec.Body
 	info := &chain.SubrequestInfo{Filter: caller.Filter, ID: caller.ID, Depth: depth, Parent: parent.Describe(),
 		AwaitApproval: parent.MustWait()}
-	// Only after the child's choice, so the child of a first write can
-	// still fail fast: nothing was sent when it does.
-	parent.CommitSubrequest(method)
 
 	base := parent.Ctx
 	if base == nil {
@@ -117,7 +114,7 @@ func (r *Router) Do(parent *chain.Request, caller chain.SubrequestCaller, spec c
 	}
 
 	for redirects := 0; ; redirects++ {
-		resp, err := r.hop(ctx, parent.Session, info, caller.Placeholders, method, u, header, body)
+		resp, err := r.hop(ctx, parent, info, caller.Placeholders, method, u, header, body)
 		if err != nil {
 			cancel()
 			return nil, nil, err
@@ -210,16 +207,16 @@ func normalized(u *url.URL) *url.URL {
 }
 
 // hop sends one request, with no redirect handling.
-func (r *Router) hop(ctx context.Context, sess *chain.Session, info *chain.SubrequestInfo, placeholders map[string]string, method string, u *url.URL, header http.Header, body []byte) (*chain.Response, error) {
+func (r *Router) hop(ctx context.Context, parent *chain.Request, info *chain.SubrequestInfo, placeholders map[string]string, method string, u *url.URL, header http.Header, body []byte) (*chain.Response, error) {
 	start := time.Now()
-	live, ok := r.Session(sess)
+	live, ok := r.Session(parent.Session)
 	if !ok {
 		return nil, errors.New("subrequest: session is no longer valid")
 	}
 	req := &chain.Request{
 		Ctx: ctx, Transport: chain.TransportHTTP, Session: live, Profile: live.Profile,
 		Method: method, URL: u, Header: header.Clone(), Body: chain.BytesBody(body), Subrequest: info,
-		Placeholders: placeholders, AwaitApproval: info.AwaitApproval,
+		Placeholders: placeholders, AwaitApproval: info.AwaitApproval, Parent: parent,
 	}
 	e := audit.Entry{
 		Session: live.ID, Label: live.Label, Profile: live.Profile, Transport: chain.TransportHTTP,
@@ -261,6 +258,7 @@ func (r *Router) route(req *chain.Request, e *audit.Entry) (*chain.Response, err
 		if r.Direct == nil {
 			return nil, errors.New("subrequest: no route is configured")
 		}
+		req.Forwarded()
 		return r.Direct(req)
 	}
 	prof, ok := r.Profile(req.Profile)
@@ -286,6 +284,7 @@ func (r *Router) route(req *chain.Request, e *audit.Entry) (*chain.Response, err
 	if r.Tunnel == nil {
 		return nil, errors.New("subrequest: tunneling is not configured")
 	}
+	req.Forwarded()
 	resp, err := r.Tunnel(prof, req)
 	if err != nil {
 		return nil, err
