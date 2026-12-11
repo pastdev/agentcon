@@ -105,4 +105,36 @@ func TestRequestUnwatched(t *testing.T) {
 	assert.Equal(t, UnwatchedWait, http.Unwatched(UnwatchedWait))
 	assert.Equal(t, UnwatchedWait, http.Unwatched(""))
 	assert.Equal(t, UnwatchedWait, ssh.Unwatched(UnwatchedRetry), "SSH always waits")
+
+	get := &Request{Transport: TransportHTTP}
+	get.CommitSubrequest("GET")
+	assert.Equal(t, UnwatchedRetry, get.Unwatched(UnwatchedRetry), "a GET subrequest repeats safely")
+	post := &Request{Transport: TransportHTTP}
+	post.CommitSubrequest("POST")
+	assert.Equal(t, UnwatchedWait, post.Unwatched(UnwatchedRetry), "a POST subrequest would repeat")
+}
+
+func TestBuildCommits(t *testing.T) {
+	type testCase struct {
+		method string
+		want   string
+	}
+	tester := func(t *testing.T, tc testCase) {
+		t.Helper()
+		req := httpReq(t, tc.method, "https://x/", nil)
+		var during string
+		inner := filterFunc(func(r *Request, next Handler) (*Response, error) {
+			during = r.Unwatched(UnwatchedRetry)
+			return next(r)
+		})
+		_, err := Build([]Filter{inner}, upstreamOK)(req)
+		require.NoError(t, err)
+		assert.Equal(t, UnwatchedRetry, during, "nothing was forwarded yet")
+		assert.Equal(t, tc.want, req.Unwatched(UnwatchedRetry))
+	}
+
+	t.Run("POST", func(t *testing.T) { tester(t, testCase{method: "POST", want: UnwatchedWait}) })
+	t.Run("PUT", func(t *testing.T) { tester(t, testCase{method: "PUT", want: UnwatchedWait}) })
+	t.Run("GET", func(t *testing.T) { tester(t, testCase{method: "GET", want: UnwatchedRetry}) })
+	t.Run("HEAD", func(t *testing.T) { tester(t, testCase{method: "HEAD", want: UnwatchedRetry}) })
 }

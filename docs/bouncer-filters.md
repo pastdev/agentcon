@@ -182,6 +182,12 @@ The request ends right there, and `try`, `catch`, and `finally` do not run, so n
 A remembered "for this session" answer, or an identical prompt already pending, still resolves without failing fast.
 On SSH, `retry` waits, because SSH has no header to opt back in with.
 
+`retry` fails fast only while a retry cannot repeat a write.
+Once the request was forwarded with a method other than `GET`, `HEAD`, or `OPTIONS`, or a filter sent such a subrequest for it, `retry` waits instead.
+An `ask()` after `await next(req)` on a `POST`, or in `onResponse` after one, prompts and waits.
+After a `GET`, it still fails fast, so a filter can ask before showing a response to the agent.
+`kv` writes do not count, so a retry runs them again.
+
 ### Session claims
 
 A claim is a trusted `(type, value)` fact about a session, such as `repository = gitlab.example.com/group/project`.

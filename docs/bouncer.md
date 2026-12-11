@@ -207,6 +207,7 @@ X-Bouncer-Denied-By: api rules[0]
   Bouncer strips the header from every request, so filters and upstreams never see it.
   A filter's subrequest waits only when the request that started it did.
 - With a watcher running, an opted-in prompt shows and waits on the first attempt.
+- Once a request was forwarded with a method other than `GET`, `HEAD`, or `OPTIONS`, or a filter sent such a subrequest for it, a later opted-in prompt waits, since a retry would repeat the write.
 - A remembered answer, a claim the session holds, or an identical prompt already pending resolves without failing fast.
 - Denials, timeouts, and policy refusals keep their usual results.
 - An SSH request always waits.

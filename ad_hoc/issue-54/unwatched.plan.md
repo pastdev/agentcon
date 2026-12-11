@@ -32,6 +32,11 @@ When an opted-in call would raise a prompt, it raises one if any of these hold.
 - An identical prompt is already pending, by the existing join key, so the request joins it.
 
 Otherwise it fails fast without creating a pending prompt.
+
+A retry must never repeat a write.
+Once the request was forwarded with a method other than `GET`, `HEAD`, or `OPTIONS`, or a filter sent such a subrequest for it, an opted-in call waits instead of failing fast.
+`chain.Build` marks a request when it reaches the terminal, and `subreq` marks the parent of an unsafe subrequest.
+After a `GET`, a call still fails fast, so a filter can ask in `onResponse` before showing a response.
 A remembered session answer, or a claim the session holds, still resolves without asking, as today.
 
 ### Fail fast

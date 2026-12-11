@@ -206,6 +206,15 @@ func TestDo(t *testing.T) {
 			assert.Empty(t, e.seen[0].header.Values(chain.AwaitHeader), "the upstream never sees the header")
 		})
 	}
+	for method, want := range map[string]string{http.MethodGet: chain.UnwatchedRetry, http.MethodPost: chain.UnwatchedWait} {
+		t.Run("a "+method+" subrequest commits its parent when it would repeat a write", func(t *testing.T) {
+			e := newEnv(config.UnmatchedDeny)
+			p := parent(0)
+			tester(t, testCase{env: e, parent: p, spec: chain.SubrequestSpec{URL: "https://api.github.com/repos/o/r", Method: method},
+				status: http.StatusOK, auditN: 1})
+			assert.Equal(t, want, p.Unwatched(chain.UnwatchedRetry))
+		})
+	}
 	t.Run("an intercepted host runs the service chain", func(t *testing.T) {
 		var sawReq *chain.Request
 		e := newEnv(config.UnmatchedDeny, filterFunc(func(req *chain.Request, next chain.Handler) (*chain.Response, error) {

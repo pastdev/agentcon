@@ -98,6 +98,7 @@ func (r *Router) Do(parent *chain.Request, caller chain.SubrequestCaller, spec c
 	// A filter cannot opt a subrequest into waiting. It waits only when
 	// its parent asked to.
 	chain.TakeAwait(header)
+	parent.CommitSubrequest(method)
 	body := spec.Body
 	info := &chain.SubrequestInfo{Filter: caller.Filter, ID: caller.ID, Depth: depth, Parent: parent.Describe(),
 		AwaitApproval: parent.AwaitApproval}

@@ -199,3 +199,60 @@ export default defineFilter({ async onRequest(req, next) { return (await ask("x"
 			wantErr: `ask: unwatched must be "wait" or "retry"`})
 	})
 }
+
+// TestUnwatchedAfterForward checks that a prompt after the request was
+// forwarded only fails fast when a retry cannot repeat a write.
+func TestUnwatchedAfterForward(t *testing.T) {
+	type testCase struct {
+		src      string
+		method   string
+		wantFast bool
+	}
+	tester := func(t *testing.T, tc testCase) {
+		t.Helper()
+		ap := &unwatchedApprover{}
+		f := load(t, tc.src, Options{Env: &chain.Env{Approver: ap}})
+		forwarded := 0
+		terminal := func(*chain.Request) (*chain.Response, error) {
+			forwarded++
+			return &chain.Response{Status: 200, Header: http.Header{}, Body: chain.BytesBody([]byte("ok"))}, nil
+		}
+		resp, err := chain.Build([]chain.Filter{f}, terminal)(req(t, tc.method, "https://api.example.com/x", nil))
+		require.NoError(t, err)
+		assert.Equal(t, 1, forwarded)
+		require.Len(t, ap.got, 1)
+		if tc.wantFast {
+			assert.Equal(t, http.StatusPreconditionRequired, resp.Status)
+			assert.Equal(t, chain.UnwatchedRetry, ap.got[0].Unwatched)
+			return
+		}
+		assert.Nil(t, resp.Denial, "the prompt waited and was approved")
+		assert.Equal(t, chain.UnwatchedWait, ap.got[0].Unwatched)
+	}
+	afterNext := `import { defineFilter, ask, deny } from "bouncer";
+export default defineFilter({
+  async onRequest(req, next) {
+    const res = await next(req);
+    return (await ask("Keep it?", { unwatched: "retry" })) ? res : deny("refused");
+  },
+});`
+	inResponse := `import { defineFilter, ask, deny } from "bouncer";
+export default defineFilter({
+  async onResponse(res, req) {
+    if (!(await ask("Show it?", { unwatched: "retry" }))) return deny("withheld");
+  },
+});`
+
+	t.Run("a POST forwarded before the ask waits", func(t *testing.T) {
+		tester(t, testCase{src: afterNext, method: "POST"})
+	})
+	t.Run("a GET forwarded before the ask fails fast", func(t *testing.T) {
+		tester(t, testCase{src: afterNext, method: "GET", wantFast: true})
+	})
+	t.Run("onResponse after a DELETE waits", func(t *testing.T) {
+		tester(t, testCase{src: inResponse, method: "DELETE"})
+	})
+	t.Run("onResponse after a GET fails fast", func(t *testing.T) {
+		tester(t, testCase{src: inResponse, method: "GET", wantFast: true})
+	})
+}

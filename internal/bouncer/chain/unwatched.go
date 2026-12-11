@@ -53,12 +53,39 @@ func TakeAwait(h http.Header) bool {
 }
 
 // Unwatched returns the unwatched mode that applies to req. SSH has no
-// header to opt back in with, so an SSH request always waits.
+// header to opt back in with, so an SSH request always waits. A request
+// that already sent a write waits too, since a retry would repeat it.
 func (r *Request) Unwatched(mode string) string {
-	if r == nil || r.Transport == TransportSSH || mode != UnwatchedRetry {
+	if r == nil || r.Transport == TransportSSH || mode != UnwatchedRetry || r.committed.Load() {
 		return UnwatchedWait
 	}
 	return UnwatchedRetry
+}
+
+// safeMethod reports whether repeating a request with method has no side
+// effect, as HTTP defines GET, HEAD, and OPTIONS.
+func safeMethod(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	}
+	return false
+}
+
+// commit marks r committed when method is not safe to repeat.
+func (r *Request) commit(method string) {
+	if r != nil && r.Transport == TransportHTTP && !safeMethod(method) {
+		r.committed.Store(true)
+	}
+}
+
+// CommitSubrequest marks r committed when a filter sends a subrequest for
+// it with method, so a later prompt does not invite a retry that would
+// repeat the subrequest.
+func (r *Request) CommitSubrequest(method string) {
+	if r != nil && !safeMethod(method) {
+		r.committed.Store(true)
+	}
 }
 
 // ApprovalRequired builds the denial for an opted-in prompt that nobody is
