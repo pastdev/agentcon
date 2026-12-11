@@ -16,7 +16,7 @@ import (
 func writeSpec(t *testing.T, spec string) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, name := range []string{"counter.ts", "claims.ts", "lookup.ts", "policy.yaml"} {
+	for _, name := range []string{"counter.ts", "claims.ts", "lookup.ts", "problem.ts", "policy.yaml"} {
 		data, err := os.ReadFile(filepath.Join("testdata", name)) //nolint:gosec // fixed testdata name
 		require.NoError(t, err)
 		err = os.WriteFile(filepath.Join(dir, name), data, 0o600) //nolint:gosec // test fixture under TempDir
@@ -722,5 +722,110 @@ cases:
 				wantErr: want,
 			})
 		}
+	})
+}
+
+func TestRunFileProblem(t *testing.T) {
+	type testCase struct {
+		step    string
+		passed  bool
+		message string
+		wantErr string
+	}
+	tester := func(t *testing.T, tc testCase) {
+		t.Helper()
+		path := writeSpec(t, "filter: problem.ts\ncases:\n  - steps:\n"+tc.step)
+		results, err := RunFile(path, Options{})
+		if tc.wantErr != "" {
+			require.ErrorContains(t, err, tc.wantErr)
+			return
+		}
+		require.NoError(t, err)
+		require.Len(t, results, 1)
+		assert.Equal(t, tc.passed, results[0].Passed, results[0].Message)
+		assert.Contains(t, results[0].Message, tc.message)
+	}
+
+	t.Run("subset matches", func(t *testing.T) {
+		tester(t, testCase{passed: true, step: `
+      - request: {url: "https://example.com/approval"}
+        expect: deny
+        expect_status: 428
+        expect_reason: needs approval
+        expect_problem:
+          type: https://example.com/problems/approval
+          title: Approval available on retry
+          extensions:
+            retry_header: X-Ask
+            reasons: [a, b]
+            count: 2
+            missing: null
+`})
+	})
+	t.Run("type alone matches", func(t *testing.T) {
+		tester(t, testCase{passed: true, step: `
+      - request: {url: "https://example.com/approval"}
+        expect_problem: {type: https://example.com/problems/approval}
+`})
+	})
+	t.Run("plain denial is about blank", func(t *testing.T) {
+		tester(t, testCase{passed: true, step: `
+      - request: {url: "https://example.com/plain"}
+        expect_problem: {type: about:blank, title: Request denied, extensions: {retry_header: null}}
+`})
+	})
+	t.Run("wrong type fails", func(t *testing.T) {
+		tester(t, testCase{message: `expected problem type "urn:x:y", got "https://example.com/problems/approval"`, step: `
+      - request: {url: "https://example.com/approval"}
+        expect_problem: {type: "urn:x:y"}
+`})
+	})
+	t.Run("wrong title fails", func(t *testing.T) {
+		tester(t, testCase{message: `expected problem title "Other", got "Approval available on retry"`, step: `
+      - request: {url: "https://example.com/approval"}
+        expect_problem: {title: Other}
+`})
+	})
+	t.Run("array must match exactly", func(t *testing.T) {
+		tester(t, testCase{message: `expected problem extension reasons=["a"], got ["a","b"]`, step: `
+      - request: {url: "https://example.com/approval"}
+        expect_problem: {extensions: {reasons: [a]}}
+`})
+	})
+	t.Run("missing extension fails", func(t *testing.T) {
+		tester(t, testCase{message: `expected problem extension other="x", got none`, step: `
+      - request: {url: "https://example.com/approval"}
+        expect_problem: {extensions: {other: x}}
+`})
+	})
+	t.Run("null fails when present", func(t *testing.T) {
+		tester(t, testCase{message: `expected problem extension count to be absent, got 2`, step: `
+      - request: {url: "https://example.com/approval"}
+        expect_problem: {extensions: {count: null}}
+`})
+	})
+	t.Run("allowed request fails", func(t *testing.T) {
+		tester(t, testCase{message: "expected a problem, got allow", step: `
+      - request: {url: "https://example.com/ok"}
+        expect_problem: {type: about:blank}
+`})
+	})
+	t.Run("status is not accepted", func(t *testing.T) {
+		tester(t, testCase{wantErr: "status", step: `
+      - request: {url: "https://example.com/approval"}
+        expect_problem: {status: 428}
+`})
+	})
+	t.Run("detail is not accepted", func(t *testing.T) {
+		tester(t, testCase{wantErr: "detail", step: `
+      - request: {url: "https://example.com/approval"}
+        expect_problem: {detail: needs approval}
+`})
+	})
+	t.Run("denied_by is not accepted", func(t *testing.T) {
+		tester(t, testCase{wantErr: "denied_by is not checked here", step: `
+      - request: {url: "https://example.com/approval"}
+        expect_problem: {extensions: {denied_by: x}}
+`})
 	})
 }

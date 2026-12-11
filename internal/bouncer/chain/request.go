@@ -21,6 +21,7 @@ import (
 	"github.com/pastdev/agentcon/internal/bouncer/gql"
 	"github.com/pastdev/agentcon/pkg/bouncer/claims"
 	"github.com/pastdev/agentcon/pkg/bouncer/config"
+	"github.com/pastdev/agentcon/pkg/bouncer/problem"
 )
 
 const (
@@ -365,11 +366,65 @@ type Response struct {
 	UpstreamErr error
 }
 
+// Problem titles for the errors Bouncer writes. A denial that sets no
+// title uses DefaultDenialTitle.
+const (
+	DefaultDenialTitle   = "Request denied"
+	TitleDestination     = "Destination not allowed"
+	TitleSessionRequired = "Session required"
+	TitleProfileRemoved  = "Session profile removed"
+	TitleBadRequest      = "Bad request"
+	TitleUpstream        = "Upstream error"
+	TitleCredential      = "Credential unavailable" //nolint:gosec // a problem title, not a credential
+	TitleNotProxy        = "Not a proxy request"
+	TitleInternal        = "Internal error"
+)
+
 // Denial explains why a request was refused.
 type Denial struct {
 	By     string
 	Reason string
 	Status int
+	// Type is the problem type URI. Empty is about:blank.
+	Type string
+	// Title is the problem title. Empty is DefaultDenialTitle.
+	Title string
+	// Extensions are extra problem members. They never hold denied_by,
+	// which Problem adds from By.
+	Extensions map[string]any
+}
+
+// ProblemType returns d's problem type for the audit log, or "" when it is
+// about:blank.
+func (d *Denial) ProblemType() string {
+	if d.Type == problem.Blank {
+		return ""
+	}
+	return d.Type
+}
+
+// Problem returns d as the problem details an HTTP client receives.
+func (d *Denial) Problem() problem.Problem {
+	p := problem.Problem{Type: d.Type, Title: d.Title, Status: d.Status, Detail: d.Reason}
+	if p.Type == "" {
+		p.Type = problem.Blank
+	}
+	if p.Title == "" {
+		p.Title = DefaultDenialTitle
+	}
+	if p.Status == 0 {
+		p.Status = http.StatusForbidden
+	}
+	if len(d.Extensions) > 0 || d.By != "" {
+		p.Extensions = make(map[string]any, len(d.Extensions)+1)
+		for k, v := range d.Extensions {
+			p.Extensions[k] = v
+		}
+		if d.By != "" {
+			p.Extensions["denied_by"] = d.By
+		}
+	}
+	return p
 }
 
 // Deny builds a denial response.

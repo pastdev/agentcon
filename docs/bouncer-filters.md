@@ -117,6 +117,9 @@ You may pass a modified `req` to `next`.
 `onResponse` sees the HTTP response after the rest of the chain.
 Return nothing to keep it.
 Return `deny()` or `respond()` to replace it.
+`res.denied` is `null`, or the denial when a later filter or rule refused the request.
+It has `by` and `reason`, and the problem's `status`, `type`, `title`, and `extensions` (`{}` when none).
+It is deeply frozen.
 
 `onSSH` sees SSH channel requests (`git`, `exec`, `shell`, `sftp`, `forward`).
 `next()` continues.
@@ -124,8 +127,31 @@ Return `deny()` or `respond()` to replace it.
 
 ### Results
 
-`deny(reason, { status? })` refuses the request.
-HTTP clients get `status` (default 403) and the reason as text.
+`deny(reason, { status?, type?, title?, extensions? })` refuses the request.
+HTTP clients get an [RFC 9457 problem](bouncer.md#error-responses) with `status` (default 403) and the reason as `detail`.
+The options make the denial machine-readable.
+
+```typescript
+return deny(`Needs operator approval: quick action line "/assign @me"`, {
+  status: 428,
+  type: "https://example.com/problems/approval-available",
+  title: "Approval available on retry",
+  extensions: { retry_header: "X-Example-Ask", reasons: [`quick action line "/assign @me"`] },
+});
+```
+
+- `status` is 400 to 599.
+  Other values are ignored.
+- `type` is an absolute URI or `about:blank`, the default.
+- `title` needs a `type` other than `about:blank`, and has at most 200 characters.
+  It defaults to `Request denied`.
+- `extensions` is a plain object of extra problem members.
+  A name starts with a letter, has only letters, digits, and `_`, and has at least 3 characters.
+  `type`, `title`, `status`, `detail`, `instance`, and `denied_by` are reserved.
+  Values must be JSON data, at most 8 KiB in all.
+
+An invalid option throws a `TypeError`, so policy tests catch it.
+The result is still a denial in the audit log and in policy tests.
 
 `respond(status, body?, headers?)` answers without contacting upstream.
 
@@ -240,7 +266,8 @@ An object `body` is JSON-encoded, with `Content-Type: application/json` unless y
 
 The result has the same shape as the response from `next()`, plus `url`, the final URL.
 It resolves for every response, including upstream errors and Bouncer denials.
-`denied` is `{by, reason}` when Bouncer's chain refused the subrequest, and `null` otherwise.
+`denied` is the denial when Bouncer's chain refused the subrequest, with the same fields as `res.denied`, and `null` otherwise.
+A filter can pass it on with `deny(d.reason, { status: d.status, type: d.type, title: d.title, extensions: d.extensions })`.
 It rejects only when there is no response at all.
 That covers an invalid URL or method, nesting too deep, too many redirects, a connection failure, a timeout, or a cancelled parent request.
 An uncaught rejection denies the request being filtered, so a failed lookup fails closed.
@@ -497,6 +524,21 @@ A step checks any of these.
 - `expect_upstream_header`: headers the upstream received.
 - `expect_credentials`: the credentials the request reached the upstream with, compared as a set.
   `[]` means it carried none, such as a leftover path under `unmatched: tunnel`.
+- `expect_problem`: members of the denial's [problem](bouncer.md#error-responses), `type`, `title`, and `extensions`.
+  Only the members listed are checked, and each listed value must match exactly.
+  An extension set to `null` must be absent.
+  It fails when the request was allowed.
+
+```yaml
+- request: {method: POST, url: "https://gitlab.example.com/api/v4/projects/123/notes", body: {body: "/assign @me"}}
+  expect: deny
+  expect_status: 428
+  expect_problem:
+    type: https://example.com/problems/approval-available
+    extensions: {retry_header: X-Example-Ask}
+```
+
+`expect_status`, `expect_reason`, and the failure message cover the problem's `status`, `detail`, and `denied_by`, so `expect_problem` does not take them.
 
 ### Subrequest fixtures
 

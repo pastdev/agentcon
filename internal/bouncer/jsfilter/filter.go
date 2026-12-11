@@ -351,6 +351,11 @@ func (i *instance) toResponse(v goja.Value, fallback *chain.Response) (*chain.Re
 	switch kind := o.Get(kindKey); {
 	case kind == nil || goja.IsUndefined(kind):
 	case kind.String() == "deny":
+		if dv := o.Get(denyKey); dv != nil {
+			if d, ok := dv.Export().(*chain.Denial); ok && d != nil {
+				return denialResponse(d), nil
+			}
+		}
 		reason := o.Get("reason").String()
 		resp := chain.Deny(i.f.name, reason)
 		if s := o.Get("status"); s != nil && s.ToInteger() >= 400 && s.ToInteger() < 600 {

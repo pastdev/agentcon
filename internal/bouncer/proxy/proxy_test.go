@@ -261,7 +261,7 @@ func TestIntercept(t *testing.T) {
 			method:      "GET",
 			rawURL:      "https://localhost:" + e.port + "/api/v4/projects/group%2Fother",
 			wantStatus:  403,
-			contains:    []string{"denied by rules:api"},
+			contains:    []string{`"denied_by":"rules:api default"`, `"title":"Request denied"`},
 			notContains: []string{"real-secret"},
 		})
 	})
@@ -285,7 +285,7 @@ func TestIntercept(t *testing.T) {
 			method:     "GET",
 			rawURL:     "https://localhost:" + e.port + "/api/v4/projects/group%2Fother",
 			wantStatus: 403,
-			contains:   []string{"denied by rules:api"},
+			contains:   []string{`"denied_by":"rules:api default"`},
 		})
 	})
 	t.Run("replaces placeholders only in auth headers", func(t *testing.T) {

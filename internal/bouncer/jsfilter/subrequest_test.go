@@ -167,6 +167,26 @@ export default defineFilter({
 			deny: "lookup denied by rules: no rule allows it",
 		})
 	})
+	t.Run("a filter passes a subrequest's problem through", func(t *testing.T) {
+		tester(t, testCase{
+			src: `import { defineFilter, deny, subrequest } from "bouncer";
+export default defineFilter({
+  async onRequest(req, next) {
+    const r = await subrequest({ url: "https://x/y" });
+    const d = r.denied;
+    if (d?.type !== "urn:x:approval" || d.status !== 428 || d.title !== "Approval" || d.extensions.retry_header !== "X-Ask") {
+      return deny("unexpected " + JSON.stringify(d));
+    }
+    return deny(d.reason, { status: d.status, type: d.type, title: d.title, extensions: d.extensions });
+  },
+});`,
+			sub: &fakeSub{resp: func() *chain.Response {
+				return &chain.Response{Status: 428, Denial: &chain.Denial{By: "inner", Reason: "needs approval", Status: 428,
+					Type: "urn:x:approval", Title: "Approval", Extensions: map[string]any{"retry_header": "X-Ask"}}}
+			}},
+			deny: "needs approval",
+		})
+	})
 	t.Run("an uncaught rejection fails the request", func(t *testing.T) {
 		tester(t, testCase{
 			src: `import { defineFilter, subrequest } from "bouncer";

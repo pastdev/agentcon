@@ -140,6 +140,39 @@ docker logs agentcon-<bounded>-<slug>-bouncer 2>&1 | grep 'decision=tunnel'
 The sidecar log is removed with the sidecar, so collect it before the session ends.
 Container names are described in [Sessions](#sessions).
 
+## Error responses
+
+Every HTTP error Bouncer writes is an [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem with `Content-Type: application/problem+json`.
+
+```http
+HTTP/1.1 403 Forbidden
+Content-Type: application/problem+json
+X-Bouncer-Denied-By: filter:github-write
+
+{"type":"about:blank","title":"Request denied","status":403,"detail":"merge refused","denied_by":"filter:github-write"}
+```
+
+- `detail` is the reason.
+- `denied_by` names the filter or rule that refused the request, or `bouncer` for its own checks.
+  The `X-Bouncer-Denied-By` header carries the same value.
+  An upstream failure has neither.
+- `type` is `about:blank` unless a filter's [`deny()`](bouncer-filters.md#results) sets one, so `title` names the kind of error.
+
+| Title | Status | When |
+| --- | --- | --- |
+| `Request denied` | 403 unless a filter sets one | A filter, rule, or claim refused the request |
+| `Destination not allowed` | 403 | The host is outside the profile, or a tunnel reached a private address |
+| `Session required` | 407 or 401 | The session token is missing, unknown, or expired |
+| `Session profile removed` | 403 | The session's profile left the policy |
+| `Bad request` | 400 or 421 | The request is malformed, such as a bad path or a Host header that does not match the CONNECT target |
+| `Upstream error` | 502 | The upstream could not be reached |
+| `Credential unavailable` | 502 | A credential the request needs could not be fetched |
+| `Not a proxy request` | 404 | A plain request reached the proxy port |
+
+Two refusals keep their own format.
+A denied git push over HTTP is a receive-pack result, which git prints as `denied by <filter>: <reason>`.
+An SSH refusal is text on the channel.
+
 ## Credentials
 
 Each credential is a composite of slots (`username`, `password`, `token`, `private_key`, `certificate`).
@@ -647,7 +680,7 @@ Hosts can send these lines to log ingestion, so their field names are stable.
 
 | Event | Fields |
 | --- | --- |
-| `decision` | `session`, `label`, `profile`, `transport`, `service`, `request`, `decision`, `by`, `reason`, `status`, `duration_ms`, `credentials` (names only, when the request carried any), and for a filter's subrequest `subrequest` (`filter`, `id`, `depth`, `parent`) |
+| `decision` | `session`, `label`, `profile`, `transport`, `service`, `request`, `decision`, `by`, `reason`, `problem_type` (for an HTTP denial whose type is not `about:blank`), `status`, `duration_ms`, `credentials` (names only, when the request carried any), and for a filter's subrequest `subrequest` (`filter`, `id`, `depth`, `parent`) |
 | `session_created` | `session`, `label`, `profile`, `claims` (`{}` when none) |
 | `claim_added` | `session`, `label`, `claim_type`, `claim_value`, `added_by`, and for an operator addition `filter` and `prompt` |
 

@@ -37,11 +37,12 @@ Every HTTP error Bouncer writes uses one helper.
 | Case | Status | `title` |
 | --- | --- | --- |
 | A filter, rule, or claim refused the request | as set, default 403 | `Request denied`, or the filter's `title` |
-| A host outside the profile | 403 | `Destination not allowed` |
+| A host outside the profile, or a tunnel to a private address | 403 | `Destination not allowed` |
 | A missing, unknown, or expired session | 407 or 401 | `Session required` |
 | The session's profile was removed | 403 | `Session profile removed` |
 | A malformed request, such as a bad scheme, bad path, Host mismatch, or a refused method | 400 or 421 | `Bad request` |
-| The upstream failed | 502 or 504 | `Upstream error` |
+| The upstream failed | 502 | `Upstream error` |
+| A credential the request needs could not be fetched | 502 | `Credential unavailable` |
 | A plain request to the proxy port | 404 | `Not a proxy request` |
 
 - Each body carries a `denied_by` extension when a denier is known.
@@ -49,6 +50,8 @@ Every HTTP error Bouncer writes uses one helper.
 - Audit decisions do not change.
   Policy refusals stay `deny`, and upstream failures stay `error`.
 - Responses a filter builds with `respond()` are not touched.
+- A response Bouncer makes in place of an upstream one, such as a refused protocol upgrade or an upstream failure, is a problem too.
+  It still passes back through `onResponse` like an upstream response, and it is not recorded as a denial.
 
 Example:
 

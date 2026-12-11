@@ -60,6 +60,19 @@ func TestWrite(t *testing.T) {
 			},
 		})
 	})
+	t.Run("logs a deny's problem type", func(t *testing.T) {
+		tester(t, testCase{
+			entry: Entry{Session: "s1", Transport: "http", Request: "GET https://x/", Decision: DecisionDeny, By: "f",
+				Reason: "needs approval", ProblemType: "urn:x:approval", Status: 428},
+			wantLevel: "warn",
+			want: map[string]any{
+				"event": "decision", "session": "s1", "transport": "http", "request": "GET https://x/", "decision": "deny",
+				"by": "f", "reason": "needs approval", "problem_type": "urn:x:approval", "status": float64(428),
+				"duration_ms": float64(0),
+				"message":     "DENY   [s1] GET https://x/  (f: needs approval)",
+			},
+		})
+	})
 	t.Run("logs an error at error", func(t *testing.T) {
 		tester(t, testCase{
 			entry:     Entry{Transport: "http", Request: "CONNECT host:443", Decision: DecisionError, Reason: "dial", Status: 502},
@@ -93,7 +106,7 @@ func TestWrite(t *testing.T) {
 // fields, which tests elsewhere decode back into entries.
 func TestEntryRoundTrip(t *testing.T) {
 	var buf bytes.Buffer
-	in := Entry{Event: EventDecision, Session: "s1", Transport: "http", Request: "GET /", Decision: DecisionAllow, Status: 204, DurationMS: 3}
+	in := Entry{Event: EventDecision, Session: "s1", Transport: "http", Request: "GET /", Decision: DecisionDeny, ProblemType: "urn:x:y", Status: 428, DurationMS: 3}
 	New(zerolog.New(&buf)).Write(in)
 	var out Entry
 	require.NoError(t, json.Unmarshal(buf.Bytes(), &out))

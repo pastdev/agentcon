@@ -5,6 +5,7 @@ package testrunner
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -31,6 +32,7 @@ import (
 	"github.com/pastdev/agentcon/internal/bouncer/signer"
 	"github.com/pastdev/agentcon/pkg/bouncer/claims"
 	"github.com/pastdev/agentcon/pkg/bouncer/config"
+	"github.com/pastdev/agentcon/pkg/bouncer/problem"
 )
 
 // Spec is one test file. It targets either a single filter (Filter, or the
@@ -127,9 +129,19 @@ type Step struct {
 	// ExpectClaims is the session's full claim set after the step. {}
 	// asserts no claims.
 	ExpectClaims map[string][]string `yaml:"expect_claims"`
+	// ExpectProblem is a subset of the problem the step's denial returns.
+	ExpectProblem *ProblemExpectation `yaml:"expect_problem"`
 	// Subrequests answer the filters' subrequests in this step. Every
 	// subrequest needs a fixture and every fixture must be used.
 	Subrequests []SubrequestFixture `yaml:"subrequests"`
+}
+
+// ProblemExpectation lists the problem members a step checks. Unset
+// members are not checked. An extension set to null must be absent.
+type ProblemExpectation struct {
+	Type       string         `yaml:"type"`
+	Title      string         `yaml:"title"`
+	Extensions map[string]any `yaml:"extensions"`
 }
 
 // SubrequestFixture answers every subrequest with its method and URL.
@@ -355,6 +367,9 @@ func runCase(spec *Spec, c *Case, filterPath, policyPath string) (Result, error)
 		err = checkClaimFields(&c.Steps[i])
 		if err == nil && c.Steps[i].RemovedExpectCredential != nil {
 			err = errors.New("expect_credential is removed; use expect_credentials")
+		}
+		if err == nil {
+			err = checkProblemFields(&c.Steps[i])
 		}
 		if err == nil {
 			err = checkFixtures(&c.Steps[i], filterPath != "")
@@ -654,6 +669,7 @@ func check(c *Step, resp *chain.Response, ap *scriptedApprover, cl *scriptedClai
 		}
 	}
 	problems = append(problems, checkClaims(c, cl)...)
+	problems = append(problems, checkProblem(c.ExpectProblem, resp)...)
 	if c.ExpectCredentials != nil {
 		if p := credentialProblem(*c.ExpectCredentials, seen.credentials); p != "" {
 			problems = append(problems, p)
@@ -713,6 +729,73 @@ type scriptedApprover struct {
 func (a *scriptedApprover) Ask(context.Context, chain.AskRequest) (bool, error) {
 	a.asked = true
 	return a.answer, nil
+}
+
+// checkProblemFields validates a step's expect_problem before the case
+// runs. Status, detail, and denier have their own checks, so they are not
+// accepted here.
+func checkProblemFields(s *Step) error {
+	if s.ExpectProblem == nil {
+		return nil
+	}
+	if _, ok := s.ExpectProblem.Extensions["denied_by"]; ok {
+		return errors.New("expect_problem: denied_by is not checked here; the failure message names the denier")
+	}
+	for name := range s.ExpectProblem.Extensions {
+		err := problem.ValidName(name)
+		if err != nil {
+			return fmt.Errorf("expect_problem: %w", err)
+		}
+	}
+	return nil
+}
+
+// checkProblem compares a step's denial with the problem it expects.
+func checkProblem(want *ProblemExpectation, resp *chain.Response) []string {
+	if want == nil {
+		return nil
+	}
+	if resp.Denial == nil {
+		return []string{"expected a problem, got allow"}
+	}
+	got := resp.Denial.Problem()
+	var problems []string
+	if want.Type != "" && want.Type != got.Type {
+		problems = append(problems, fmt.Sprintf("expected problem type %q, got %q", want.Type, got.Type))
+	}
+	if want.Title != "" && want.Title != got.Title {
+		problems = append(problems, fmt.Sprintf("expected problem title %q, got %q", want.Title, got.Title))
+	}
+	for _, name := range slices.Sorted(maps.Keys(want.Extensions)) {
+		w := want.Extensions[name]
+		g, present := got.Extensions[name]
+		switch {
+		case w == nil && present:
+			problems = append(problems, fmt.Sprintf("expected problem extension %s to be absent, got %s", name, jsonText(g)))
+		case w == nil:
+		case !present:
+			problems = append(problems, fmt.Sprintf("expected problem extension %s=%s, got none", name, jsonText(w)))
+		case jsonText(w) != jsonText(g):
+			problems = append(problems, fmt.Sprintf("expected problem extension %s=%s, got %s", name, jsonText(w), jsonText(g)))
+		}
+	}
+	return problems
+}
+
+// jsonText renders v as canonical JSON, so values decoded from YAML and
+// values a filter set compare equal when JSON would call them equal.
+func jsonText(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprintf("%v", v)
+	}
+	var norm any
+	err = json.Unmarshal(b, &norm)
+	if err != nil {
+		return string(b)
+	}
+	b, _ = json.Marshal(norm)
+	return string(b)
 }
 
 // checkClaimFields validates a step's claim fields before the case runs.

@@ -28,19 +28,12 @@ func (i *instance) installHost() error {
 	host := vm.NewObject()
 
 	host.Set("deny", func(call goja.FunctionCall) goja.Value {
+		d := i.newDenial(call)
 		o := vm.NewObject()
 		o.Set(kindKey, "deny")
-		reason := "denied"
-		if a := call.Argument(0); !goja.IsUndefined(a) {
-			reason = a.String()
-		}
-		o.Set("reason", reason)
-		o.Set("status", 403)
-		if opts, ok := call.Argument(1).(*goja.Object); ok {
-			if s := opts.Get("status"); s != nil && !goja.IsUndefined(s) {
-				o.Set("status", s)
-			}
-		}
+		o.Set("reason", d.Reason)
+		o.Set("status", d.Status)
+		_ = o.DefineDataProperty(denyKey, vm.ToValue(d), goja.FLAG_FALSE, goja.FLAG_FALSE, goja.FLAG_FALSE)
 		return o
 	})
 
@@ -637,7 +630,14 @@ func (i *instance) wrapResponse(resp *chain.Response) goja.Value {
 	}
 	o.Set("body", i.body(resp.Body))
 	if d := resp.Denial; d != nil {
-		o.Set("denied", i.plain(map[string]string{"by": d.By, "reason": d.Reason}))
+		p := d.Problem()
+		ext := map[string]any{}
+		for k, v := range d.Extensions {
+			ext[k] = v
+		}
+		o.Set("denied", i.freeze(i.plain(map[string]any{
+			"by": d.By, "reason": d.Reason, "status": p.Status, "type": p.Type, "title": p.Title, "extensions": ext,
+		})))
 	} else {
 		o.Set("denied", goja.Null())
 	}
