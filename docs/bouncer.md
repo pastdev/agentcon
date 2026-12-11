@@ -176,6 +176,47 @@ Two refusals keep their own format.
 A denied git push over HTTP is a receive-pack result, which git prints as `denied by <filter>: <reason>`.
 An SSH refusal is text on the channel.
 
+### Approval required
+
+A rule's `action: ask` and a filter's `ask()` or `requestClaim()` can opt into failing fast while nobody watches for prompts.
+
+```yaml
+rules:
+  - action: ask
+    prompt: "Merge this pull request?"
+    unwatched: retry   # wait is the default
+```
+
+A watcher is `agentcon bouncer prompts --watch`, a host running `host.Watch`, or an interactive `agentcon bouncer serve`.
+With none running, an opted-in prompt is not raised.
+The request gets a 428 at once instead.
+
+```http
+HTTP/1.1 428 Precondition Required
+Content-Type: application/problem+json
+X-Bouncer-Denied-By: api rules[0]
+
+{"type":"https://github.com/pastdev/agentcon/blob/master/docs/bouncer.md#approval-required","title":"Operator approval required","status":428,"detail":"Merge this pull request? No operator is watching for prompts. Retry with X-Bouncer-Await-Approval: 1 to wait for an answer.","denied_by":"api rules[0]","prompt":"Merge this pull request?","prompt_kind":"confirm","retry_header":"X-Bouncer-Await-Approval","retry_value":"1"}
+```
+
+- A claim adds `claim`, with its `type` and `value`, and `prompt_kind` is `claim`.
+- A client explains the reason in its own UI.
+  To wait for an answer anyway, it retries the same request with `X-Bouncer-Await-Approval: 1`.
+  That retry prompts and waits up to `prompts.timeout`, so an operator can still answer with `agentcon bouncer approve`.
+- Only the value `1` counts.
+  Bouncer strips the header from every request, so filters and upstreams never see it.
+  A filter's subrequest waits only when the request that started it did.
+- With a watcher running, an opted-in prompt shows and waits on the first attempt.
+- A remembered answer, a claim the session holds, or an identical prompt already pending resolves without failing fast.
+- Denials, timeouts, and policy refusals keep their usual results.
+- An SSH request always waits.
+
+A watcher registers by polling `GET /_bouncer/prompts?watcher=<id>`, which holds a lease for 5 seconds, and `DELETE /_bouncer/watchers/<id>` releases it.
+`<id>` is 1 to 64 letters, digits, `-`, or `_` that the watcher picks.
+A watcher that stops polling, disconnects, or meets a restarted sidecar counts as gone within 5 seconds.
+Registering is refused when `prompts.cli` is `false`, since that watcher could not answer.
+`GET /_bouncer/status` reports `watchers`.
+
 ## Credentials
 
 Each credential is a composite of slots (`username`, `password`, `token`, `private_key`, `certificate`).
@@ -730,6 +771,39 @@ That makes a look-alike letter from another script visible, such as a Cyrillic `
 At a terminal, Enter answers.
 An empty `text` or `secret` declines, and so does Ctrl-C.
 `prompts --watch` is the exception: Ctrl-C and Ctrl-D stop watching and leave the shown prompt pending, so another terminal can still answer it.
+
+A prompt at a terminal shows a colored badge for its kind and a color for each session, and a countdown starts its input line.
+The countdown turns yellow under 30 seconds and red under 10.
+`prompts --watch` also sets the terminal title to the pending count and the countdown, rings the bell once per prompt, and puts the shell's title back when it stops.
+Each settled prompt leaves one history line, with the time, a two-character code, the session and profile, and the message, wrapped to at most three lines.
+
+```
+✔ allow  ✘ deny  * for session  + claim added  ◷ expired  ↗ elsewhere  ✎ answered
+14:02:11 ✔   ● ci/default      Merge pastdev/agentcon#55?
+14:03:05 ✔+  ● ci/default      repository=gitlab.example.com/group/other
+14:03:52 ✘*  ● dev/default     Delete branch feature/x in pastdev/agentcon
+14:06:31 ◷·  ● ci/default      Comment on issue pastdev/agentcon#12
+```
+
+| Code | Outcome |
+| --- | --- |
+| `✔ ` | allowed once |
+| `✔*` | allowed for the session |
+| `✔+` | claim added for the session |
+| `✘ ` | denied, or declined |
+| `✘*` | denied for the session |
+| `◷ ` | expired while shown |
+| `◷·` | expired before it was shown |
+| `↗ ` | settled elsewhere |
+| `✎ ` | text or secret answered, the value never shown |
+| `… ` | left pending |
+| `↺ ` | replaced by a new prompt with the same id |
+| `⊘ ` | withdrawn by the request that asked |
+| `! ` | not settled, with the reason |
+
+`NO_COLOR` turns colors off, and `TERM=dumb` also turns off the redrawn countdown.
+A locale that is not UTF-8 gets ASCII codes, such as `+` for allow and `-` for deny.
+The `bouncer serve` terminal also carries its log, so it never sets the title or rings the bell.
 A declined or expired approval or claim request is a deny.
 A declined master password fails that vault's unlock.
 
@@ -1017,6 +1091,7 @@ In order:
 7. Run `host.NotifyPrompts` under a context cancelled when the agent exits.
 
 `host.Watch` backs `agentcon bouncer prompts --watch` for a separate terminal.
+It registers as a [watcher](#approval-required) while it polls, and releases the lease when it stops.
 Its `Connect` callback runs at start and after each disconnect, so a host can find a sidecar that restarted with a new address or token.
 `*mgmt.Client` satisfies the `host.PromptClient` it returns.
 Its `AnswerPending` and `DeclinePending` send the prompt's `created` time, so an answer never settles a newer prompt that reused the id.

@@ -155,7 +155,7 @@ The result is still a denial in the audit log and in policy tests.
 
 `respond(status, body?, headers?)` answers without contacting upstream.
 
-`ask(prompt, { key?, timeout? })` prompts the human.
+`ask(prompt, { key?, timeout?, unwatched? })` prompts the human.
 It resolves `true` if approved.
 It times out to a deny after `prompts.timeout` (default 2m) unless `timeout` is set.
 `key` groups decisions so "allow for this session" applies to all of them.
@@ -164,6 +164,23 @@ Answer from another terminal with `agentcon bouncer approve`, or see [Prompts](b
 
 A YAML rule can also use `action: ask`.
 Use a filter `ask()` when the decision needs the body, GraphQL fields, or git refs.
+
+`unwatched` says what happens while no operator is [watching for prompts](bouncer.md#approval-required).
+`wait`, the default, prompts and waits as usual.
+`retry` ends the request at once with a 428 [approval-required problem](bouncer.md#approval-required), unless the request sent `X-Bouncer-Await-Approval: 1`.
+Use it where the client reads response bodies, such as a REST API.
+Leave a git push on `wait`, since git shows only the status.
+
+```typescript
+if (await ask(`Merge ${pr}?`, { unwatched: "retry" })) return next(req);
+return deny("merge refused");
+```
+
+When `retry` fails fast, `ask()` never resolves.
+The request ends right there, and `try`, `catch`, and `finally` do not run, so no later code turns the denial into another answer.
+`kv` writes made before the call stay made.
+A remembered "for this session" answer, or an identical prompt already pending, still resolves without failing fast.
+On SSH, `retry` waits, because SSH has no header to opt back in with.
 
 ### Session claims
 
@@ -191,7 +208,8 @@ Claims are added in exactly two ways.
 Nothing removes or replaces a claim.
 Claims end with their session, and they survive a daemon restart along with it.
 
-`requestClaim(type, value, prompt, { timeout? })` asks the operator to add a claim.
+`requestClaim(type, value, prompt, { timeout?, unwatched? })` asks the operator to add a claim.
+`unwatched` works as in `ask()`, and a claim the session already holds never fails fast.
 
 ```typescript
 if (await requestClaim("repository", repo, `Let the agent create issues in ${repo}?`)) return next(req);
@@ -509,6 +527,10 @@ A step sends one request.
 - `claim_answer`: the answer to every `requestClaim()` in the step that the session does not already satisfy.
   It is `session`, `once`, `deny`, or `timeout`.
   Unset means deny.
+- `watcher`: whether an operator watches for prompts during the step.
+  Unset means `true`.
+  With `false`, a call with `unwatched: "retry"` fails fast unless the request sends `X-Bouncer-Await-Approval: 1`.
+  Calls that did not opt in still take `approve` and `claim_answer`.
 - `subrequests`: fixtures that answer the step's `subrequest()` calls.
 
 A step checks any of these.
@@ -522,6 +544,7 @@ A step checks any of these.
 - `expect_claims`: the session's full claim set after the step.
   `{}` asserts no claims.
 - `expect_upstream_header`: headers the upstream received.
+  `null` asserts that a header is absent.
 - `expect_credentials`: the credentials the request reached the upstream with, compared as a set.
   `[]` means it carried none, such as a leftover path under `unmatched: tunnel`.
 - `expect_problem`: members of the denial's [problem](bouncer.md#error-responses), `type`, `title`, and `extensions`.
@@ -539,6 +562,26 @@ A step checks any of these.
 ```
 
 `expect_status`, `expect_reason`, and the failure message cover the problem's `status`, `detail`, and `denied_by`, so `expect_problem` does not take them.
+
+A fail fast is a deny that asked nobody.
+
+```yaml
+- request: {method: PUT, url: "https://api.github.com/repos/o/r/pulls/56/merge"}
+  watcher: false
+  expect: deny
+  expect_status: 428
+  expect_asked: false
+  expect_problem: {type: "https://github.com/pastdev/agentcon/blob/master/docs/bouncer.md#approval-required"}
+- request:
+    method: PUT
+    url: https://api.github.com/repos/o/r/pulls/56/merge
+    headers: {X-Bouncer-Await-Approval: "1"}
+  watcher: false
+  approve: true
+  expect: allow
+  expect_asked: true
+  expect_upstream_header: {X-Bouncer-Await-Approval: null}
+```
 
 ### Subrequest fixtures
 

@@ -60,7 +60,8 @@ X-Bouncer-Denied-By: github-write
 ```
 
 - A claim adds `claim: {type, value}`.
-- The audit log records a denial with reason `approval required: no operator watching`.
+  A `requestClaim()` without a prompt uses `Add claim <type>=<value>?` as the prompt.
+- The audit log records a denial whose reason is the problem's `detail`, with `problem_type` set to the approval-required type.
 - No prompt is raised, so no desktop notification is sent.
 
 ### Retry header
@@ -86,6 +87,8 @@ X-Bouncer-Denied-By: github-write
 - `agentcon run` does not register, since it answers only while the sidecar starts.
 - `GET /_bouncer/status` reports `watchers`, the count of live leases.
 - `host.Watch` and `mgmt.Client` send the watcher id on each poll and delete the lease on exit.
+  `host.PromptClient` replaces `Prompts` with `WatchPrompts(ctx, id)` and adds `ReleaseWatcher(ctx, id)`.
+  `migration.md` covers that change for embedders.
 
 ### Policy tests
 
@@ -174,6 +177,8 @@ History, one entry per settled prompt:
 | `✎ ` | `= ` | text or secret answered, value never shown | dim line |
 | `… ` | `. ` | left pending | dim line |
 | `↺ ` | `~ ` | replaced | dim line |
+| `⊘ ` | `/ ` | withdrawn by the asker | dim line |
+| `! ` | `! ` | not settled, with the reason | red |
 
 The ASCII codes, with `*` for `●`, are used when the locale is not UTF-8.
 
@@ -189,6 +194,8 @@ Terminal title and bell, for the watcher only:
 - The bell rings once when each prompt shows.
 - The daemon prompter leaves the title and bell alone, because its terminal also carries its log.
 - Color is skipped with `NO_COLOR` or `TERM=dumb`.
+
+A settled prompt's header stays in the scrollback above its history line, since nothing above the input line is redrawn.
 
 A full-screen layout was considered and rejected.
 A pinned status bar, a queue panel, or picking prompts from a list would justify a TUI framework, as a separate issue.
