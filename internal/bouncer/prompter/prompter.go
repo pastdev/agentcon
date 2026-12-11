@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pastdev/agentcon/internal/bouncer/approval"
 	"github.com/pastdev/agentcon/pkg/bouncer/prompt"
 	"github.com/pastdev/agentcon/pkg/term"
 )
@@ -77,6 +76,11 @@ type Options struct {
 	ReportUnshown bool
 	// Now returns the current time. Nil means time.Now.
 	Now func() time.Time
+	// Style says what the terminal can show.
+	Style Style
+	// Tick is how often the countdown and title refresh. Zero means a
+	// second.
+	Tick time.Duration
 }
 
 // Vanished names how a prompt that disappeared without an answer from
@@ -96,6 +100,9 @@ func Run(ctx context.Context, in Terminal, out io.Writer, events <-chan Event, s
 	if o.Now == nil {
 		o.Now = time.Now
 	}
+	if o.Tick == 0 {
+		o.Tick = time.Second
+	}
 	r := &runner{in: in, out: crlfWriter{out}, s: s, o: o, queued: map[string]prompt.Pending{}, restore: func() {}}
 	if o.RawSession {
 		restore, err := in.Raw()
@@ -105,9 +112,19 @@ func Run(ctx context.Context, in Terminal, out io.Writer, events <-chan Event, s
 		defer restore()
 	}
 	defer r.cooked()
+	defer r.stopTicker()
+	if o.Style.Watch {
+		// Push the shell's title so it comes back on every exit.
+		r.printf("%s%s\n", titlePush, o.Style.legend(o.Style.width()))
+		defer r.printf("%s", titlePop)
+		r.updateTitle()
+	}
 	r.keys = readKeys(ctx, in)
 	for {
 		select {
+		case <-r.tickC():
+			r.drawInput()
+			r.updateTitle()
 		case <-r.quietC():
 			r.quiet = nil
 			r.present()
@@ -153,6 +170,13 @@ type runner struct {
 	// quiet, while set, holds the next prompt until no key has arrived
 	// for typeaheadQuiet.
 	quiet *time.Timer
+	// ticker refreshes the countdown while a prompt shows.
+	ticker *time.Ticker
+	// down is set from a reset until the next event, while the watcher
+	// reconnects.
+	down bool
+	// title is the last title set.
+	title string
 }
 
 func (r *runner) printf(format string, args ...any) {
@@ -168,8 +192,57 @@ func (r *runner) cooked() {
 // leave reports the showing prompt as left pending when Run ends.
 func (r *runner) leave() {
 	if r.showing != nil && r.o.ExitOnInterrupt {
-		r.printf("\n  [%s] left pending\n", r.showing.ID)
+		r.printf("\n%s\n", r.history(*r.showing, outLeftPending, ""))
 		r.showing = nil
+	}
+}
+
+func (r *runner) history(p prompt.Pending, o outcome, note string) string {
+	return r.o.Style.history(p, o, r.o.Now(), note)
+}
+
+func (r *runner) tickC() <-chan time.Time {
+	if r.ticker == nil {
+		return nil
+	}
+	return r.ticker.C
+}
+
+func (r *runner) stopTicker() {
+	if r.ticker != nil {
+		r.ticker.Stop()
+		r.ticker = nil
+	}
+}
+
+// drawInput redraws the input line of the showing prompt in place.
+func (r *runner) drawInput() {
+	if r.showing == nil || !r.o.Style.Redraw {
+		return
+	}
+	p := *r.showing
+	typed := ""
+	if p.Kind != prompt.KindSecret {
+		typed = string(r.editor.Line())
+	}
+	r.printf("%s%s", eraseLine, r.o.Style.inputLine(p, p.Expires.Sub(r.o.Now()), typed, r.o.ExitOnInterrupt, r.o.Style.width()))
+}
+
+// updateTitle sets the terminal title when it changed.
+func (r *runner) updateTitle() {
+	if !r.o.Style.Watch {
+		return
+	}
+	n := len(r.queue)
+	var left time.Duration
+	if r.showing != nil {
+		n++
+		left = r.showing.Expires.Sub(r.o.Now())
+	}
+	t := r.o.Style.title(r.showing, n, left, r.down)
+	if t != r.title {
+		r.title = t
+		r.printf("%s", setTitle(t))
 	}
 }
 
@@ -183,6 +256,10 @@ func (r *runner) notice(line string) {
 }
 
 func (r *runner) event(ev Event) {
+	defer r.updateTitle()
+	if ev.Type != EventReset {
+		r.down = false
+	}
 	switch ev.Type {
 	case EventPending:
 		p := ev.Pending
@@ -205,9 +282,11 @@ func (r *runner) event(ev Event) {
 			r.showNext()
 		}
 	case EventReset:
+		r.down = true
 		if r.showing != nil {
-			r.printf("\n  [%s] dropped\n", r.showing.ID)
+			r.printf("\n%s\n", r.history(*r.showing, outLeftPending, "dropped while disconnected"))
 			r.showing = nil
+			r.stopTicker()
 		}
 		r.cooked()
 		r.queue = nil
@@ -226,8 +305,9 @@ func (r *runner) remove(p prompt.Pending, verdict string) {
 	if r.showing != nil && ref.Matches(*r.showing) {
 		delete(r.queued, p.ID)
 		r.cooked()
-		r.printf("\n  [%s] %s\n", p.ID, verdict)
+		r.printf("\n%s\n", r.history(*r.showing, verdictOutcome(verdict, false), ""))
 		r.showing = nil
+		r.stopTicker()
 		return
 	}
 	for i, q := range r.queue {
@@ -237,8 +317,7 @@ func (r *runner) remove(p prompt.Pending, verdict string) {
 		r.queue = append(r.queue[:i], r.queue[i+1:]...)
 		delete(r.queued, p.ID)
 		if r.o.ReportUnshown {
-			d := approval.Display
-			r.notice(fmt.Sprintf("  [%s] %s before it was shown (%s: %s)", p.ID, verdict, d(q.Source, 60), d(q.Message, 80)))
+			r.notice(r.history(q, verdictOutcome(verdict, true), ""))
 		}
 		return
 	}
@@ -266,6 +345,8 @@ func (r *runner) key(ctx context.Context, b byte) bool {
 		r.decline(ctx, *r.showing)
 	case done:
 		r.submit(ctx, *r.showing, string(line))
+	default:
+		r.drawInput()
 	}
 	return false
 }
@@ -276,14 +357,11 @@ func (r *runner) submit(ctx context.Context, p prompt.Pending, line string) {
 	case prompt.KindConfirm, prompt.KindClaim:
 		a, ok := prompt.ParseChoice(p.Kind, line)
 		if !ok {
-			r.printf("\n  answer %s > ", choiceLetters(p.Kind))
+			r.printf("\n  %s\n", r.o.Style.paint(sgrRed, "answer "+choiceLetters(p.Kind)))
+			r.startInput(p)
 			return
 		}
-		verdict := "denied"
-		if a.Allow {
-			verdict = "allowed"
-		}
-		r.finish(p, r.s.Answer(ctx, p, a), verdict)
+		r.finish(p, r.s.Answer(ctx, p, a), answerOutcome(p.Kind, a))
 	case prompt.KindText, prompt.KindSecret:
 		// A secret is used exactly as typed, spaces included.
 		if p.Kind == prompt.KindText {
@@ -293,26 +371,29 @@ func (r *runner) submit(ctx context.Context, p prompt.Pending, line string) {
 			r.decline(ctx, p)
 			return
 		}
-		r.finish(p, r.s.Answer(ctx, p, prompt.Answer{Value: line}), prompt.OutcomeAnswered)
+		r.finish(p, r.s.Answer(ctx, p, prompt.Answer{Value: line}), outAnswered)
 	}
 }
 
 func (r *runner) decline(ctx context.Context, p prompt.Pending) {
-	r.finish(p, r.s.Decline(ctx, p), prompt.OutcomeDeclined)
+	r.finish(p, r.s.Decline(ctx, p), outDeclined)
 }
 
 // finish reports how settling the showing prompt went and moves on.
-func (r *runner) finish(p prompt.Pending, err error, verdict string) {
+func (r *runner) finish(p prompt.Pending, err error, o outcome) {
+	note := ""
 	switch {
 	case err == nil:
 	case errors.Is(err, prompt.ErrNotFound):
-		verdict = Vanished(p, r.o.Now())
+		o = verdictOutcome(Vanished(p, r.o.Now()), false)
 	default:
-		verdict = fmt.Sprintf("not settled: %v", err)
+		o, note = outNotSettled, fmt.Sprintf("not settled: %v", err)
 	}
 	delete(r.queued, p.ID)
-	r.printf("\n  [%s] %s\n", p.ID, verdict)
+	r.printf("\n%s\n", r.history(p, o, note))
+	r.stopTicker()
 	r.showNext()
+	r.updateTitle()
 }
 
 func (r *runner) flushHeld() {
@@ -340,7 +421,10 @@ func (r *runner) present() {
 	for len(r.queue) > 0 {
 		p := r.queue[0]
 		r.queue = r.queue[1:]
-		show(r.out, p, r.o.Now(), r.o.ExitOnInterrupt)
+		r.printf("%s", r.o.Style.header(p, len(r.queue)))
+		if r.o.Style.Watch {
+			r.printf("%s", bell)
+		}
 		if !r.o.RawSession {
 			restore, err := r.in.Raw()
 			if err != nil {
@@ -351,12 +435,32 @@ func (r *runner) present() {
 			r.restore = restore
 		}
 		r.showing = &p
-		echo := r.out
-		if p.Kind == prompt.KindSecret {
-			echo = nil
-		}
-		r.editor = term.NewEditor(echo)
+		r.startInput(p)
+		r.updateTitle()
 		return
+	}
+}
+
+// startInput starts a fresh input line for the showing prompt. With
+// Redraw, the line is redrawn on each key and tick. Otherwise it is
+// printed once and the editor echoes keys after it.
+func (r *runner) startInput(p prompt.Pending) {
+	if r.o.Style.Redraw {
+		r.editor = term.NewEditor(nil)
+		r.drawInput()
+		if r.ticker == nil {
+			r.ticker = time.NewTicker(r.o.Tick)
+		}
+		return
+	}
+	echo := r.out
+	if p.Kind == prompt.KindSecret {
+		echo = nil
+	}
+	r.editor = term.NewEditor(echo)
+	r.printf("%s", r.o.Style.inputLine(p, p.Expires.Sub(r.o.Now()), "", r.o.ExitOnInterrupt, 1<<30))
+	if r.o.Style.Watch && r.ticker == nil {
+		r.ticker = time.NewTicker(r.o.Tick)
 	}
 }
 
@@ -366,48 +470,6 @@ func choiceLetters(k prompt.Kind) string {
 		return "y, s or n"
 	}
 	return "y, s, n or d"
-}
-
-func show(out io.Writer, p prompt.Pending, now time.Time, exitOnInterrupt bool) {
-	d := approval.Display
-	expires := ""
-	if !p.Expires.IsZero() {
-		expires = fmt.Sprintf(" expires in %s", max(p.Expires.Sub(now), 0).Round(time.Second))
-	}
-	session := p.SessionLabel
-	if session == "" {
-		session = p.SessionID
-	}
-	switch p.Kind {
-	case prompt.KindConfirm:
-		_, _ = fmt.Fprintf(out, "\n=== approval needed [%s] session=%s profile=%s source=%s%s\n  %s\n  request: %s\n%s  %s > ",
-			p.ID, d(session, 60), d(p.Profile, 60), d(p.Source, 60), expires, d(p.Message, 300), d(p.Detail, 300),
-			approval.OriginLine(p, "  "), prompt.ConfirmChoices)
-		return
-	case prompt.KindClaim:
-		_, _ = fmt.Fprintf(out, "\n=== claim requested [%s] session=%s profile=%s source=%s%s\n  %s\n  request: %s\n%s  %s > ",
-			p.ID, d(session, 60), d(p.Profile, 60), d(p.Source, 60), expires, d(p.Message, 300), d(p.Detail, 300),
-			approval.OriginLine(p, "  ")+approval.ClaimLines(p, "  "), prompt.ClaimChoices)
-		return
-	case prompt.KindText, prompt.KindSecret:
-	}
-	var fields, lines strings.Builder
-	if session != "" {
-		fmt.Fprintf(&fields, " session=%s", d(session, 60))
-	}
-	if p.Profile != "" {
-		fmt.Fprintf(&fields, " profile=%s", d(p.Profile, 60))
-	}
-	if p.Detail != "" {
-		fmt.Fprintf(&lines, "  request: %s\n", d(p.Detail, 300))
-	}
-	lines.WriteString(approval.OriginLine(p, "  "))
-	hint := "empty or Ctrl-C declines"
-	if exitOnInterrupt {
-		hint = "empty declines, Ctrl-C leaves pending"
-	}
-	_, _ = fmt.Fprintf(out, "\n=== input needed [%s]%s source=%s%s\n  %s\n%s  %s > ",
-		p.ID, fields.String(), d(p.Source, 60), expires, d(p.Message, 300), lines.String(), hint)
 }
 
 // readKeys delivers keystrokes from in until it fails or ctx ends. A read

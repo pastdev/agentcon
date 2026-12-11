@@ -92,10 +92,12 @@ func Watch(ctx context.Context, o WatchOptions) error {
 	if o.In == nil || !term.IsTerminal(int(o.In.Fd())) {
 		return ErrNotTerminal
 	}
-	return watch(ctx, term.New(int(o.In.Fd())), o, watchClock{now: time.Now, reconnectFirst: time.Second, reconnectMax: 30 * time.Second})
+	fd := int(o.In.Fd())
+	style := prompter.DetectStyle(os.Getenv, func() int { return term.Width(fd) }, true)
+	return watch(ctx, term.New(fd), o, watchClock{now: time.Now, reconnectFirst: time.Second, reconnectMax: 30 * time.Second}, style)
 }
 
-func watch(ctx context.Context, tty prompter.Terminal, o WatchOptions, clock watchClock) error {
+func watch(ctx context.Context, tty prompter.Terminal, o WatchOptions, clock watchClock, style prompter.Style) error {
 	out := o.Out
 	if out == nil {
 		out = io.Discard
@@ -132,6 +134,7 @@ func watch(ctx context.Context, tty prompter.Terminal, o WatchOptions, clock wat
 		ExitOnInterrupt: true,
 		ReportUnshown:   true,
 		Now:             clock.now,
+		Style:           style,
 	})
 	cancel()
 	wg.Wait()

@@ -218,31 +218,31 @@ func TestRun(t *testing.T) {
 		tester(t, testCase{
 			steps: []step{
 				send(Event{Type: EventPending, Pending: a}), send(Event{Type: EventPending, Pending: b}),
-				wait("approval needed [a1]"), typed("y\r"), wait("input needed [b2]"), typed(" 42 \r"), wait("[b2] answered"),
+				wait("=== APPROVAL [a1]"), typed("y\r"), wait("=== INPUT [b2]"), typed(" 42 \r"), wait("✎   filter:f          msg b2"),
 			},
 			wantSettl: []settled{{id: "a1", answer: prompt.Answer{Allow: true}}, {id: "b2", answer: prompt.Answer{Value: "42"}}},
-			wantOrder: []string{"approval needed [a1]", "source=filter:f expires in 42s", "[a1] allowed", "input needed [b2]", "[b2] answered"},
+			wantOrder: []string{"=== APPROVAL [a1]", "source=filter:f  +1 queued\r\n  msg a1\r\n  [0:42]", "✔   filter:f          msg a1", "=== INPUT [b2]", "✎   filter:f          msg b2"},
 		})
 	})
 	t.Run("a duplicate pending event is ignored", func(t *testing.T) {
 		tester(t, testCase{
 			steps: []step{
 				send(Event{Type: EventPending, Pending: a}), send(Event{Type: EventPending, Pending: a}),
-				wait("[a1]"), typed("n\r"), wait("[a1] denied"),
+				wait("[a1]"), typed("n\r"), wait("✘   filter:f          msg a1"),
 			},
 			wantSettl: []settled{{id: "a1", answer: prompt.Answer{}}},
 		})
 	})
 	t.Run("secret is not echoed and keeps spaces", func(t *testing.T) {
 		tester(t, testCase{
-			steps:     []step{send(Event{Type: EventPending, Pending: c}), wait("[c3]"), typed(" hunter2\r"), wait("[c3] answered")},
+			steps:     []step{send(Event{Type: EventPending, Pending: c}), wait("[c3]"), typed(" hunter2\r"), wait("✎   filter:f          msg c3")},
 			wantSettl: []settled{{id: "c3", answer: prompt.Answer{Value: " hunter2"}}},
 			hideOut:   []string{"hunter2"},
 		})
 	})
 	t.Run("empty text declines", func(t *testing.T) {
 		tester(t, testCase{
-			steps:     []step{send(Event{Type: EventPending, Pending: b}), wait("[b2]"), typed("  \r"), wait("[b2] declined")},
+			steps:     []step{send(Event{Type: EventPending, Pending: b}), wait("[b2]"), typed("  \r"), wait("✘   filter:f          msg b2")},
 			wantSettl: []settled{{id: "b2", decline: true}},
 		})
 	})
@@ -251,11 +251,11 @@ func TestRun(t *testing.T) {
 	full.Detail, full.Origin = "GET https://vault.example/v1/x", "subrequest of git push"
 	t.Run("a secret prompt shows its request context and the decline hint", func(t *testing.T) {
 		tester(t, testCase{
-			steps:     []step{send(Event{Type: EventPending, Pending: full}), wait("declines > "), typed("\r"), wait("[e5] declined")},
+			steps:     []step{send(Event{Type: EventPending, Pending: full}), wait("declines > "), typed("\r"), wait("✘   ● dev/default     msg e5")},
 			wantSettl: []settled{{id: "e5", decline: true}},
 			wantOrder: []string{
-				"input needed [e5] session=dev profile=default source=filter:f expires in 42s", "msg e5",
-				"request: GET https://vault.example/v1/x", "origin: subrequest of git push", "empty or Ctrl-C declines > ",
+				"=== INPUT [e5] session=● dev profile=default source=filter:f", "msg e5",
+				"request: GET https://vault.example/v1/x", "origin: subrequest of git push", "[0:42] empty or Ctrl-C declines > ",
 			},
 		})
 	})
@@ -265,33 +265,33 @@ func TestRun(t *testing.T) {
 			steps:    []step{send(Event{Type: EventPending, Pending: full}), wait("pending > "), typed("\x03")},
 			wantDone: true,
 			wantOrder: []string{
-				"input needed [e5] session=dev profile=default", "request: GET", "origin: subrequest",
-				"empty declines, Ctrl-C leaves pending > ", "[e5] left pending",
+				"=== INPUT [e5] session=● dev profile=default", "request: GET", "origin: subrequest",
+				"[0:42] empty declines, Ctrl-C leaves pending > ", "…   ● dev/default     msg e5",
 			},
 		})
 	})
 	t.Run("a text prompt skips context it does not have", func(t *testing.T) {
 		tester(t, testCase{
-			steps:     []step{send(Event{Type: EventPending, Pending: b}), wait("declines > "), typed("\r"), wait("[b2] declined")},
+			steps:     []step{send(Event{Type: EventPending, Pending: b}), wait("declines > "), typed("\r"), wait("✘   filter:f          msg b2")},
 			wantSettl: []settled{{id: "b2", decline: true}},
-			wantOut:   []string{"input needed [b2] source=filter:f expires in 42s\r\n  msg b2\r\n  empty or Ctrl-C declines > "},
+			wantOut:   []string{"=== INPUT [b2] source=filter:f\r\n  msg b2\r\n  [0:42] empty or Ctrl-C declines > "},
 			hideOut:   []string{"session=", "profile=", "request:", "origin:"},
 		})
 	})
 	t.Run("a bad choice asks again", func(t *testing.T) {
 		tester(t, testCase{
-			steps:     []step{send(Event{Type: EventPending, Pending: a}), wait("[a1]"), typed("x\rd\r"), wait("[a1] denied")},
+			steps:     []step{send(Event{Type: EventPending, Pending: a}), wait("[a1]"), typed("x\rd\r"), wait("✘*  filter:f          msg a1")},
 			wantSettl: []settled{{id: "a1", answer: prompt.Answer{Remember: true}}},
-			wantOut:   []string{"answer y, s, n or d > "},
+			wantOut:   []string{"> x\r\n  answer y, s, n or d\r\n  [0:42] y=allow"},
 		})
 	})
 	t.Run("showing prompt settled elsewhere moves on", func(t *testing.T) {
 		tester(t, testCase{
 			steps: []step{
 				send(Event{Type: EventPending, Pending: a}), send(Event{Type: EventPending, Pending: b}), wait("[a1]"), typed("y"),
-				send(Event{Type: EventSettled, Pending: a, Verdict: "expired"}), wait("input needed [b2]"),
+				send(Event{Type: EventSettled, Pending: a, Verdict: "expired"}), wait("=== INPUT [b2]"),
 			},
-			wantOrder: []string{"[a1] expired", "input needed [b2]"},
+			wantOrder: []string{"◷   filter:f          msg a1", "=== INPUT [b2]"},
 		})
 	})
 	t.Run("not found on settle is reported by expiry", func(t *testing.T) {
@@ -301,16 +301,16 @@ func TestRun(t *testing.T) {
 			errs: map[string]error{"a1": prompt.ErrNotFound, "b2": prompt.ErrNotFound},
 			steps: []step{
 				send(Event{Type: EventPending, Pending: expired}), send(Event{Type: EventPending, Pending: b}),
-				wait("[a1]"), typed("y\r"), wait("[b2]"), typed("x\r"), wait("[b2] settled elsewhere"),
+				wait("[a1]"), typed("y\r"), wait("[b2]"), typed("x\r"), wait("↗   filter:f          msg b2"),
 			},
 			wantSettl: []settled{{id: "a1", answer: prompt.Answer{Allow: true}}, {id: "b2", answer: prompt.Answer{Value: "x"}}},
-			wantOut:   []string{"[a1] expired"},
+			wantOut:   []string{"◷   filter:f          msg a1"},
 		})
 	})
 	t.Run("other settle errors are reported", func(t *testing.T) {
 		tester(t, testCase{
 			errs:      map[string]error{"a1": errors.New("prompts.cli: false")},
-			steps:     []step{send(Event{Type: EventPending, Pending: a}), wait("[a1]"), typed("y\r"), wait("[a1] not settled: prompts.cli: false")},
+			steps:     []step{send(Event{Type: EventPending, Pending: a}), wait("[a1]"), typed("y\r"), wait("!   filter:f          msg a1 (not settled: prompts.cli: false)")},
 			wantSettl: []settled{{id: "a1", answer: prompt.Answer{Allow: true}}},
 		})
 	})
@@ -318,7 +318,7 @@ func TestRun(t *testing.T) {
 		tester(t, testCase{
 			steps: []step{
 				send(Event{Type: EventPending, Pending: a}), send(Event{Type: EventPending, Pending: b}), wait("[a1]"),
-				send(Event{Type: EventSettled, Pending: b, Verdict: "expired"}), typed("y\r"), wait("[a1] allowed"),
+				send(Event{Type: EventSettled, Pending: b, Verdict: "expired"}), typed("y\r"), wait("✔   filter:f          msg a1"),
 			},
 			wantSettl: []settled{{id: "a1", answer: prompt.Answer{Allow: true}}},
 			hideOut:   []string{"b2"},
@@ -334,7 +334,7 @@ func TestRun(t *testing.T) {
 				typed("y\r"), wait("reconnected"),
 			},
 			wantSettl: []settled{{id: "a1", answer: prompt.Answer{Allow: true}}},
-			wantOrder: []string{"[a1] allowed", "[b2] expired before it was shown (filter:f: msg b2)", "bouncer: reconnected"},
+			wantOrder: []string{"✔   filter:f          msg a1", "◷·  filter:f          msg b2", "bouncer: reconnected"},
 		})
 	})
 	t.Run("reset drops the showing prompt and the queue", func(t *testing.T) {
@@ -344,9 +344,9 @@ func TestRun(t *testing.T) {
 			steps: []step{
 				send(Event{Type: EventPending, Pending: a}), send(Event{Type: EventPending, Pending: b}), wait("[a1]"), typed("y"),
 				send(Event{Type: EventReset, Message: "bouncer: disconnected", Done: done}), wait("disconnected"),
-				send(Event{Type: EventPending, Pending: a}), wait("bouncer: disconnected\r\n\r\n=== approval needed [a1]"),
+				send(Event{Type: EventPending, Pending: a}), wait("bouncer: disconnected\r\n\r\n=== APPROVAL [a1]"),
 			},
-			wantOrder: []string{"[a1] dropped", "bouncer: disconnected", "approval needed [a1]"},
+			wantOrder: []string{"…   filter:f          msg a1 (dropped while disconnected)", "bouncer: disconnected", "=== APPROVAL [a1]"},
 			hideOut:   []string{"[b2]"},
 		})
 		select {
@@ -364,14 +364,14 @@ func TestRun(t *testing.T) {
 		tester(t, testCase{
 			steps: []step{
 				send(Event{Type: EventPending, Pending: old}), wait("[a1]"), typed("y"), wait("> y"),
-				send(Event{Type: EventPending, Pending: replacement}), wait("[a1] replaced"), wait("replacement"),
+				send(Event{Type: EventPending, Pending: replacement}), wait("↺   filter:f          msg a1"), wait("replacement"),
 				// The old prompt's settled event no longer matches anything.
 				send(Event{Type: EventSettled, Pending: old, Verdict: "answered"}),
-				typed("n\r"), wait("[a1] denied"),
+				typed("n\r"), wait("✘   filter:f          replacement"),
 			},
 			wantSettl: []settled{{id: "a1", created: replacement.Created, answer: prompt.Answer{}}},
-			wantOrder: []string{"> y", "[a1] replaced", "replacement", "> n", "[a1] denied"},
-			hideOut:   []string{"[a1] answered"},
+			wantOrder: []string{"> y", "↺   filter:f          msg a1", "replacement", "> n", "✘   filter:f          replacement"},
+			hideOut:   []string{"✎   filter:f          msg a1"},
 		})
 	})
 	t.Run("a replacement of a queued prompt is reported", func(t *testing.T) {
@@ -383,60 +383,60 @@ func TestRun(t *testing.T) {
 			opts: Options{ReportUnshown: true},
 			steps: []step{
 				send(Event{Type: EventPending, Pending: a}), send(Event{Type: EventPending, Pending: old}), wait("[a1]"),
-				send(Event{Type: EventPending, Pending: replacement}), typed("y\r"), wait("input needed [b2]"),
+				send(Event{Type: EventPending, Pending: replacement}), typed("y\r"), wait("=== INPUT [b2]"),
 			},
 			wantSettl: []settled{{id: "a1", answer: prompt.Answer{Allow: true}}},
-			wantOrder: []string{"[a1] allowed", "[b2] replaced before it was shown", "input needed [b2]"},
+			wantOrder: []string{"✔   filter:f          msg a1", "↺   filter:f          msg b2", "=== INPUT [b2]"},
 		})
 	})
 	d := pending("d4", prompt.KindConfirm)
 	t.Run("input typed ahead never answers the next prompt", func(t *testing.T) {
 		tester(t, testCase{
 			steps: []step{
-				send(Event{Type: EventPending, Pending: a}), send(Event{Type: EventPending, Pending: d}), wait("approval needed [a1]"),
-				typed("y\ry\r"), wait("approval needed [d4]"), pause(200 * time.Millisecond),
+				send(Event{Type: EventPending, Pending: a}), send(Event{Type: EventPending, Pending: d}), wait("=== APPROVAL [a1]"),
+				typed("y\ry\r"), wait("=== APPROVAL [d4]"), pause(200 * time.Millisecond),
 			},
 			wantSettl: []settled{{id: "a1", answer: prompt.Answer{Allow: true}}},
-			hideOut:   []string{"[d4] allowed"},
+			hideOut:   []string{"✔   filter:f          msg d4"},
 		})
 	})
 	t.Run("input buffered when the shown prompt is settled elsewhere never answers the next", func(t *testing.T) {
 		tester(t, testCase{
 			steps: []step{
-				send(Event{Type: EventPending, Pending: a}), send(Event{Type: EventPending, Pending: d}), wait("approval needed [a1]"),
+				send(Event{Type: EventPending, Pending: a}), send(Event{Type: EventPending, Pending: d}), wait("=== APPROVAL [a1]"),
 				send(Event{Type: EventSettled, Pending: a, Verdict: "settled elsewhere"}), typed("y\r"),
-				wait("approval needed [d4]"), pause(200 * time.Millisecond),
+				wait("=== APPROVAL [d4]"), pause(200 * time.Millisecond),
 			},
-			hideOut: []string{"[d4] allowed"},
+			hideOut: []string{"✔   filter:f          msg d4"},
 		})
 	})
 	t.Run("a burst longer than any limit never answers the next prompt", func(t *testing.T) {
 		tester(t, testCase{
 			steps: []step{
-				send(Event{Type: EventPending, Pending: a}), send(Event{Type: EventPending, Pending: d}), wait("approval needed [a1]"),
-				burst("y\r", 800*time.Millisecond), wait("[a1] allowed"), {bursting: true}, {burstDone: true},
-				wait("approval needed [d4]"), typed("n\r"), wait("[d4] denied"),
+				send(Event{Type: EventPending, Pending: a}), send(Event{Type: EventPending, Pending: d}), wait("=== APPROVAL [a1]"),
+				burst("y\r", 800*time.Millisecond), wait("✔   filter:f          msg a1"), {bursting: true}, {burstDone: true},
+				wait("=== APPROVAL [d4]"), typed("n\r"), wait("✘   filter:f          msg d4"),
 			},
 			wantSettl: []settled{{id: "a1", answer: prompt.Answer{Allow: true}}, {id: "d4", answer: prompt.Answer{}}},
-			hideOut:   []string{"[d4] allowed"},
+			hideOut:   []string{"✔   filter:f          msg d4"},
 		})
 	})
 	t.Run("events are handled while a burst holds the next prompt", func(t *testing.T) {
 		tester(t, testCase{
 			opts: Options{ReportUnshown: true},
 			steps: []step{
-				send(Event{Type: EventPending, Pending: a}), send(Event{Type: EventPending, Pending: d}), wait("approval needed [a1]"),
-				typed("y\r"), wait("[a1] allowed"), burst("x", 800*time.Millisecond),
+				send(Event{Type: EventPending, Pending: a}), send(Event{Type: EventPending, Pending: d}), wait("=== APPROVAL [a1]"),
+				typed("y\r"), wait("✔   filter:f          msg a1"), burst("x", 800*time.Millisecond),
 				send(Event{Type: EventSettled, Pending: d, Verdict: "settled elsewhere"}),
-				wait("[d4] settled elsewhere before it was shown"), {bursting: true},
+				wait("↗   filter:f          msg d4"), {bursting: true},
 			},
 			wantSettl: []settled{{id: "a1", answer: prompt.Answer{Allow: true}}},
-			hideOut:   []string{"approval needed [d4]"},
+			hideOut:   []string{"=== APPROVAL [d4]"},
 		})
 	})
 	t.Run("ctrl-c declines by default", func(t *testing.T) {
 		tester(t, testCase{
-			steps:     []step{send(Event{Type: EventPending, Pending: a}), wait("[a1]"), typed("y\x03"), wait("[a1] declined")},
+			steps:     []step{send(Event{Type: EventPending, Pending: a}), wait("[a1]"), typed("y\x03"), wait("✘   filter:f          msg a1")},
 			wantSettl: []settled{{id: "a1", decline: true}},
 		})
 	})
@@ -445,7 +445,7 @@ func TestRun(t *testing.T) {
 			opts:     Options{RawSession: true, ExitOnInterrupt: true},
 			steps:    []step{send(Event{Type: EventPending, Pending: a}), wait("[a1]"), typed("y\x03")},
 			wantDone: true,
-			wantOut:  []string{"[a1] left pending"},
+			wantOut:  []string{"…   filter:f          msg a1"},
 		})
 	})
 	t.Run("ctrl-d after typing exits and leaves a confirm pending", func(t *testing.T) {
@@ -453,8 +453,8 @@ func TestRun(t *testing.T) {
 			opts:     Options{RawSession: true, ExitOnInterrupt: true},
 			steps:    []step{send(Event{Type: EventPending, Pending: a}), wait("[a1]"), typed("y"), wait("> y"), typed("\x04")},
 			wantDone: true,
-			wantOut:  []string{"[a1] left pending"},
-			hideOut:  []string{"[a1] allowed"},
+			wantOut:  []string{"…   filter:f          msg a1"},
+			hideOut:  []string{"✔   filter:f          msg a1"},
 		})
 	})
 	t.Run("ctrl-d after typing exits and leaves a secret pending", func(t *testing.T) {
@@ -462,8 +462,8 @@ func TestRun(t *testing.T) {
 			opts:     Options{RawSession: true, ExitOnInterrupt: true},
 			steps:    []step{send(Event{Type: EventPending, Pending: c}), wait("[c3]"), typed("hunter2\x04")},
 			wantDone: true,
-			wantOut:  []string{"[c3] left pending"},
-			hideOut:  []string{"[c3] answered", "hunter2"},
+			wantOut:  []string{"…   filter:f          msg c3"},
+			hideOut:  []string{"✎   filter:f          msg c3", "hunter2"},
 		})
 	})
 	t.Run("ctrl-d exits while idle", func(t *testing.T) {

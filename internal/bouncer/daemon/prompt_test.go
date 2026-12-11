@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/pastdev/agentcon/internal/bouncer/prompter"
 	"github.com/pastdev/agentcon/pkg/bouncer/claims"
 	"github.com/pastdev/agentcon/pkg/bouncer/prompt"
 )
@@ -92,7 +93,7 @@ func TestRunTerminalPrompter(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			d.RunTerminalPrompter(ctx, tty, &out)
+			d.RunTerminalPrompter(ctx, tty, &out, prompter.Style{})
 		}()
 		t.Cleanup(func() {
 			cancel()
@@ -123,7 +124,7 @@ func TestRunTerminalPrompter(t *testing.T) {
 		got, err := ticket.Wait(context.Background())
 		require.ErrorIs(t, err, tc.wantErr)
 		require.Equal(t, tc.wantAnswer, got)
-		outcome := "\n  [" + ticket.ID() + "] "
+		outcome := " test              "
 		for !strings.Contains(out.String(), outcome) || tty.isRaw() {
 			if time.Now().After(deadline) {
 				t.Fatalf("terminal not restored after settling: %q", out.String())
@@ -140,7 +141,7 @@ func TestRunTerminalPrompter(t *testing.T) {
 
 	t.Run("secret is not echoed", func(t *testing.T) {
 		tester(t, testCase{kind: prompt.KindSecret, keys: " hunter2\r", wantAnswer: prompt.Answer{Value: " hunter2"},
-			wantOut: []string{"input needed", "answered"}, hideOut: []string{"hunter2"}})
+			wantOut: []string{"=== INPUT", "✎   test              Question?"}, hideOut: []string{"hunter2"}})
 	})
 	t.Run("text is echoed and trimmed", func(t *testing.T) {
 		tester(t, testCase{kind: prompt.KindText, keys: "12X\x7f3456 \r", wantAnswer: prompt.Answer{Value: "123456"},
@@ -148,27 +149,27 @@ func TestRunTerminalPrompter(t *testing.T) {
 	})
 	t.Run("confirm asks again after a bad answer", func(t *testing.T) {
 		tester(t, testCase{kind: prompt.KindConfirm, keys: "x\rs\r", wantAnswer: prompt.Answer{Allow: true, Remember: true},
-			wantOut: []string{"approval needed", "answer y, s, n or d", "allowed"}})
+			wantOut: []string{"=== APPROVAL", "answer y, s, n or d", "✔*  test              Question?"}})
 	})
 	t.Run("claim shows the claims and refuses deny for session", func(t *testing.T) {
 		tester(t, testCase{kind: prompt.KindClaim, keys: "d\rs\r", wantAnswer: prompt.Answer{Allow: true, Remember: true},
-			wantOut: []string{"claim requested", "claim: repository=g/b", "repository: g/a", prompt.ClaimChoices, "answer y, s or n", "allowed"}})
+			wantOut: []string{"=== CLAIM", "claim: repository=g/b", "repository: g/a", "y=allow once s=add claim n=deny > ", "answer y, s or n", "✔+  test              repository=g/b"}})
 	})
 	t.Run("claim deny", func(t *testing.T) {
-		tester(t, testCase{kind: prompt.KindClaim, keys: "n\r", wantAnswer: prompt.Answer{}, wantOut: []string{"denied"}})
+		tester(t, testCase{kind: prompt.KindClaim, keys: "n\r", wantAnswer: prompt.Answer{}, wantOut: []string{"✘   test              Question?"}})
 	})
 	t.Run("empty secret declines", func(t *testing.T) {
-		tester(t, testCase{kind: prompt.KindSecret, keys: "\r", wantErr: prompt.ErrDeclined, wantOut: []string{"declined"}})
+		tester(t, testCase{kind: prompt.KindSecret, keys: "\r", wantErr: prompt.ErrDeclined, wantOut: []string{"✘   test              Question?"}})
 	})
 	t.Run("ctrl-c declines", func(t *testing.T) {
-		tester(t, testCase{kind: prompt.KindConfirm, keys: "y\x03", wantErr: prompt.ErrDeclined, wantOut: []string{"declined"}})
+		tester(t, testCase{kind: prompt.KindConfirm, keys: "y\x03", wantErr: prompt.ErrDeclined, wantOut: []string{"✘   test              Question?"}})
 	})
 	t.Run("shows a prompt raised before it started", func(t *testing.T) {
 		tester(t, testCase{kind: prompt.KindText, raiseFirst: true, keys: "abc\r", wantAnswer: prompt.Answer{Value: "abc"}})
 	})
 	t.Run("answered elsewhere", func(t *testing.T) {
 		tester(t, testCase{kind: prompt.KindSecret, wantAnswer: prompt.Answer{Value: "from-cli"},
-			wantOut: []string{"answered"}, hideOut: []string{"from-cli"}})
+			wantOut: []string{"✎   test              Question?"}, hideOut: []string{"from-cli"}})
 	})
 }
 
@@ -183,7 +184,7 @@ func TestTerminalPrompterWatches(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		d.RunTerminalPrompter(ctx, tty, io.Discard)
+		d.RunTerminalPrompter(ctx, tty, io.Discard, prompter.Style{})
 	}()
 	require.Eventually(t, d.watchers.present, 2*time.Second, time.Millisecond)
 	cancel()

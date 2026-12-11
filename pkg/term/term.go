@@ -29,6 +29,16 @@ func IsTerminal(fd int) bool {
 	return xterm.IsTerminal(fd)
 }
 
+// Width returns the width of the terminal on fd in columns, or 0 when it
+// is unknown.
+func Width(fd int) int {
+	w, _, err := xterm.GetSize(fd)
+	if err != nil {
+		return 0
+	}
+	return w
+}
+
 // ReadLine switches to raw mode, reads one line, and restores the terminal.
 // Typed characters are echoed to echo, or not at all when echo is nil.
 func (t *Terminal) ReadLine(ctx context.Context, echo io.Writer) ([]byte, error) {
@@ -78,6 +88,11 @@ func (e *Editor) Key(b byte) (line []byte, done bool, err error) {
 		}
 	}
 	return nil, false, nil
+}
+
+// Line returns a copy of the line typed so far.
+func (e *Editor) Line() []byte {
+	return append([]byte(nil), e.buf...)
 }
 
 func (e *Editor) take() []byte {
