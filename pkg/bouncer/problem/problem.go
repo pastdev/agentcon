@@ -105,9 +105,17 @@ func (p Problem) MarshalJSON() ([]byte, error) {
 	return b.Bytes(), nil
 }
 
+// ErrNotObject is returned when a problem body is not a JSON object.
+var ErrNotObject = errors.New("problem is not a JSON object")
+
 // UnmarshalJSON reads the standard members and collects every other member
-// into Extensions. A missing type is Blank.
+// into Extensions. As RFC 9457 requires, a standard member whose value has
+// the wrong type is ignored, as if it were absent. A missing type is Blank.
+// A body that is not a JSON object fails.
 func (p *Problem) UnmarshalJSON(data []byte) error {
+	if t := bytes.TrimSpace(data); len(t) == 0 || t[0] != '{' {
+		return ErrNotObject
+	}
 	var members map[string]json.RawMessage
 	err := json.Unmarshal(data, &members)
 	if err != nil {
@@ -139,10 +147,9 @@ func (p *Problem) UnmarshalJSON(data []byte) error {
 			out.Extensions[name] = v
 			continue
 		}
-		err := json.Unmarshal(raw, dst)
-		if err != nil {
-			return fmt.Errorf("problem %s: %w", name, err)
-		}
+		// A value of the wrong type leaves the member as it was. A failed
+		// decode writes nothing to dst for these scalar types.
+		_ = json.Unmarshal(raw, dst)
 	}
 	*p = out
 	return nil

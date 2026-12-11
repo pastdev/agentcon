@@ -103,8 +103,21 @@ func TestUnmarshal(t *testing.T) {
 	t.Run("missing type is blank", func(t *testing.T) {
 		tester(t, testCase{body: `{"status":403}`, want: Problem{Type: Blank, Status: 403}})
 	})
-	t.Run("wrong member type fails", func(t *testing.T) { tester(t, testCase{body: `{"status":"403"}`, err: true}) })
-	t.Run("not an object fails", func(t *testing.T) { tester(t, testCase{body: `[]`, err: true}) })
+	t.Run("ill-typed standard members are ignored", func(t *testing.T) {
+		tester(t, testCase{
+			body: `{"type":5,"title":5,"status":"403","detail":{"x":1},"retry_header":"X-Ask"}`,
+			want: Problem{Type: Blank, Extensions: map[string]any{"retry_header": "X-Ask"}},
+		})
+	})
+	t.Run("fractional status is ignored", func(t *testing.T) {
+		tester(t, testCase{body: `{"status":403.5,"title":"T"}`, want: Problem{Type: Blank, Title: "T"}})
+	})
+	t.Run("null type keeps blank", func(t *testing.T) {
+		tester(t, testCase{body: `{"type":null}`, want: Problem{Type: Blank}})
+	})
+	for name, body := range map[string]string{"array": `[]`, "null": `null`, "string": `"x"`, "number": `5`, "empty": ` `} {
+		t.Run(name+" body fails", func(t *testing.T) { tester(t, testCase{body: body, err: true}) })
+	}
 }
 
 func TestWriteParse(t *testing.T) {
@@ -159,5 +172,13 @@ func TestParse(t *testing.T) {
 	t.Run("plain text", func(t *testing.T) { tester(t, testCase{contentType: "text/plain", body: body}) })
 	t.Run("plain json", func(t *testing.T) { tester(t, testCase{contentType: "application/json", body: body}) })
 	t.Run("malformed body", func(t *testing.T) { tester(t, testCase{contentType: ContentType, body: "agent-bouncer: no"}) })
+	t.Run("null body", func(t *testing.T) { tester(t, testCase{contentType: ContentType, body: "null"}) })
+
+	t.Run("ill-typed title keeps the rest", func(t *testing.T) {
+		p, ok := Parse(ContentType, []byte(`{"type":"https://example.com/approval","title":5,"status":428,"retry_header":"X-Ask"}`))
+		require.True(t, ok)
+		assert.Equal(t, Problem{Type: "https://example.com/approval", Status: 428,
+			Extensions: map[string]any{"retry_header": "X-Ask"}}, p)
+	})
 	t.Run("no content type", func(t *testing.T) { tester(t, testCase{body: body}) })
 }
