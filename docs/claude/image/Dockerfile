@@ -1,4 +1,4 @@
-FROM registry.access.redhat.com/ubi10/ubi:10.2
+FROM registry.access.redhat.com/ubi10/ubi:10.3
 
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
     <<'EOF'

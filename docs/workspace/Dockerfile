@@ -2,7 +2,7 @@
 # It is not an agent.
 # The entrypoint creates a passwd line and home, then starts a mock.
 
-FROM registry.access.redhat.com/ubi10/ubi-minimal:10.2
+FROM registry.access.redhat.com/ubi10/ubi-minimal:10.3
 
 RUN mkdir --parents /home \
     && chmod g=u /etc/passwd /home
