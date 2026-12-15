@@ -226,7 +226,7 @@ It only creates a user and home, then starts a mock agent.
 ### When a bouncer is attached
 
 The sidecar is a separate image.
-It defaults to `registry.access.redhat.com/ubi10/ubi-minimal:10.2`, and `sidecar` replaces it.
+It defaults to `registry.access.redhat.com/ubi10/ubi-minimal:10.3`, and `sidecar` replaces it.
 [Sidecar image](docs/bouncer.md#sidecar-image) has the fields.
 `run` still starts your agent image under this contract, then adds:
 

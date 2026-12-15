@@ -828,7 +828,7 @@ prompts:
 
 ## Sidecar image
 
-The sidecar runs `registry.access.redhat.com/ubi10/ubi-minimal:10.2` unless `sidecar` names another image.
+The sidecar runs `registry.access.redhat.com/ubi10/ubi-minimal:10.3` unless `sidecar` names another image.
 `sidecar` takes the same `image`, `build`, and `pull_policy` fields as `agents.<name>`, with the same meaning.
 A `build` without `image` is tagged `agentcon/bouncer-sidecar`.
 `--pull` overrides `sidecar.pull_policy` for one run.
@@ -855,7 +855,7 @@ The stock image does not trust it, so the Bitwarden unlock and every intercepted
 Put the CA in the `sidecar.build` context next to this Dockerfile:
 
 ```dockerfile
-FROM registry.access.redhat.com/ubi10/ubi-minimal:10.2
+FROM registry.access.redhat.com/ubi10/ubi-minimal:10.3
 COPY inspection-ca.pem /etc/pki/ca-trust/source/anchors/
 RUN update-ca-trust extract
 ```
@@ -916,7 +916,7 @@ docker create \
   -e AGENT_NETWORK=10.1.0.0/16 \
   -e MANAGEMENT_NETWORK=10.2.0.0/16 \
   -e MANAGEMENT_PORT=8228 \
-  registry.access.redhat.com/ubi10/ubi-minimal:10.2 \
+  registry.access.redhat.com/ubi10/ubi-minimal:10.3 \
   bouncer serve \
     --file /opt/agentcon/config.yaml \
     --state-dir /opt/agentcon/state \

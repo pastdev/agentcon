@@ -25,7 +25,7 @@ const (
 	sidecarHome       = optDir
 	sidecarConfigPath = optDir + "/config.yaml"
 	sidecarBinPath    = optDir + "/bin/agentcon"
-	sidecarImage      = "registry.access.redhat.com/ubi10/ubi-minimal:10.2"
+	sidecarImage      = "registry.access.redhat.com/ubi10/ubi-minimal:10.3"
 	sidecarStatePath  = optDir + "/state"
 	defaultProxyPort  = "8228"
 	defaultSSHPort    = "8229"
